@@ -1,0 +1,1227 @@
+mod bili;
+mod proxy;
+
+use bili::client::{
+    AiChapter, BangumiDay, BangumiDetail, BangumiTimelineItem, BiliAiSummary, BiliClient,
+    CommentItem, DanmakuItem, DynamicPost, FavFolder, FollowingTag, HistoryPage, HotSearchItem,
+    LibraryBundle, LiveBundle, LivePlayInfo, LiveRoomDetail, MessagesBundle, PlayInfo,
+    QrPollStatus, QrSession, ResolvedInput, SponsorSegment, SubtitleCue, UpCollection,
+    UpSearchItem, UpSpaceBundle, UserProfile, VideoCard, VideoDetail, VideoshotData,
+};
+use bili::live_ws::LiveWsManager;
+use bili::store::{
+    EpisodeResume, LocalHistoryItem, PublicAccountInfo, UserPreferences, VideoBookmark,
+    WindowBounds,
+};
+use std::sync::Arc;
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Manager, State};
+
+struct AppState {
+    bili: Arc<BiliClient>,
+    live_ws: Arc<LiveWsManager>,
+}
+
+#[tauri::command]
+async fn get_recommend(state: State<'_, AppState>, fresh_idx: u32) -> Result<Vec<VideoCard>, String> {
+    state.bili.fetch_recommend(fresh_idx).await
+}
+
+#[tauri::command]
+async fn get_popular(state: State<'_, AppState>, pn: u32) -> Result<Vec<VideoCard>, String> {
+    state.bili.fetch_popular(pn).await
+}
+
+#[tauri::command]
+async fn get_ranking(state: State<'_, AppState>, rid: u32) -> Result<Vec<VideoCard>, String> {
+    state.bili.fetch_ranking(rid).await
+}
+
+#[tauri::command]
+async fn get_bangumi(state: State<'_, AppState>) -> Result<Vec<VideoCard>, String> {
+    state.bili.fetch_bangumi().await
+}
+
+#[tauri::command]
+async fn get_dynamic(
+    state: State<'_, AppState>,
+    offset: Option<String>,
+) -> Result<(Vec<VideoCard>, String), String> {
+    state.bili.fetch_dynamic(offset).await
+}
+
+#[tauri::command]
+async fn search_videos(
+    state: State<'_, AppState>,
+    keyword: String,
+    page: u32,
+    order: String,
+    duration: Option<u8>,
+    tids: Option<u32>,
+) -> Result<Vec<VideoCard>, String> {
+    state
+        .bili
+        .fetch_search(
+            &keyword,
+            page,
+            &order,
+            duration.unwrap_or(0),
+            tids.unwrap_or(0),
+        )
+        .await
+}
+
+#[tauri::command]
+async fn get_hot_search(state: State<'_, AppState>) -> Result<Vec<HotSearchItem>, String> {
+    Ok(state.bili.fetch_hot_search().await)
+}
+
+#[tauri::command]
+async fn get_partition_feed(
+    state: State<'_, AppState>,
+    rid: u32,
+    page: u32,
+) -> Result<Vec<VideoCard>, String> {
+    state.bili.fetch_partition_feed(rid, page).await
+}
+
+#[tauri::command]
+async fn get_online_count(
+    state: State<'_, AppState>,
+    bvid: String,
+    cid: u64,
+) -> Result<String, String> {
+    Ok(state.bili.fetch_online_count(&bvid, cid).await)
+}
+
+#[tauri::command]
+async fn publish_dynamic(state: State<'_, AppState>, text: String) -> Result<String, String> {
+    state.bili.publish_dynamic(&text).await
+}
+
+#[tauri::command]
+async fn repost_dynamic(
+    state: State<'_, AppState>,
+    dyn_id: String,
+    text: String,
+) -> Result<String, String> {
+    state.bili.repost_dynamic(&dyn_id, &text).await
+}
+
+#[tauri::command]
+async fn get_bangumi_index(
+    state: State<'_, AppState>,
+    season_type: u32,
+    order: i32,
+    area: i32,
+    is_finish: i32,
+    year: String,
+    page: u32,
+) -> Result<(Vec<BangumiTimelineItem>, bool), String> {
+    state
+        .bili
+        .fetch_bangumi_index(season_type, order, area, is_finish, &year, page)
+        .await
+}
+
+#[tauri::command]
+async fn post_comment_generic(
+    state: State<'_, AppState>,
+    oid: u64,
+    rtype: u32,
+    message: String,
+) -> Result<String, String> {
+    state
+        .bili
+        .post_comment_generic(oid, rtype, &message)
+        .await
+}
+
+#[tauri::command]
+async fn delete_comment(
+    state: State<'_, AppState>,
+    oid: u64,
+    rtype: u32,
+    rpid: u64,
+) -> Result<String, String> {
+    state.bili.delete_comment(oid, rtype, rpid).await
+}
+
+#[tauri::command]
+async fn action_like_comment_generic(
+    state: State<'_, AppState>,
+    oid: u64,
+    rtype: u32,
+    rpid: u64,
+    like: bool,
+) -> Result<String, String> {
+    state
+        .bili
+        .action_like_comment_generic(oid, rtype, rpid, like)
+        .await
+}
+
+#[tauri::command]
+async fn create_fav_folder(
+    state: State<'_, AppState>,
+    title: String,
+    intro: Option<String>,
+    privacy: Option<u8>,
+) -> Result<FavFolder, String> {
+    state
+        .bili
+        .create_fav_folder(&title, intro.as_deref().unwrap_or(""), privacy.unwrap_or(0))
+        .await
+}
+
+#[tauri::command]
+async fn clear_watched_watch_later(state: State<'_, AppState>) -> Result<String, String> {
+    state.bili.clear_watched_watch_later().await
+}
+
+#[tauri::command]
+async fn get_following_tags(state: State<'_, AppState>) -> Result<Vec<FollowingTag>, String> {
+    Ok(state.bili.fetch_following_tags().await)
+}
+
+#[tauri::command]
+async fn get_followings_by_tag(
+    state: State<'_, AppState>,
+    tag_id: i64,
+    page: u32,
+) -> Result<Vec<UpSearchItem>, String> {
+    state.bili.fetch_followings_by_tag(tag_id, page).await
+}
+
+#[tauri::command]
+async fn search_suggest(state: State<'_, AppState>, term: String) -> Result<Vec<String>, String> {
+    Ok(state.bili.fetch_search_suggest(&term).await)
+}
+
+#[tauri::command]
+async fn get_video_detail(state: State<'_, AppState>, bvid: String) -> Result<VideoDetail, String> {
+    state.bili.fetch_video_detail(&bvid).await
+}
+
+#[tauri::command]
+async fn get_play_info(
+    state: State<'_, AppState>,
+    bvid: String,
+    cid: u64,
+    qn: u64,
+    allow_av1: Option<bool>,
+    allow_hevc: Option<bool>,
+) -> Result<PlayInfo, String> {
+    state
+        .bili
+        .fetch_play_info(
+            &bvid,
+            cid,
+            qn,
+            allow_av1.unwrap_or(false),
+            allow_hevc.unwrap_or(false),
+        )
+        .await
+}
+
+#[tauri::command]
+async fn get_videoshot(
+    state: State<'_, AppState>,
+    bvid: String,
+    cid: u64,
+) -> Result<Option<VideoshotData>, String> {
+    Ok(state.bili.fetch_videoshot(&bvid, cid).await)
+}
+
+#[tauri::command]
+async fn send_danmaku(
+    state: State<'_, AppState>,
+    aid: u64,
+    cid: u64,
+    progress_ms: u64,
+    msg: String,
+    color: u32,
+    mode: u8,
+) -> Result<String, String> {
+    state
+        .bili
+        .send_danmaku(aid, cid, progress_ms, &msg, color, mode)
+        .await
+}
+
+#[tauri::command]
+async fn get_saved_progress(state: State<'_, AppState>, bvid: String) -> Result<f64, String> {
+    Ok(state.bili.get_saved_progress(&bvid).await)
+}
+
+#[tauri::command]
+async fn report_cloud_history(
+    state: State<'_, AppState>,
+    aid: u64,
+    cid: u64,
+    progress: u64,
+) -> Result<(), String> {
+    state.bili.report_cloud_history(aid, cid, progress).await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn get_fav_folders(state: State<'_, AppState>, aid: u64) -> Result<Vec<FavFolder>, String> {
+    state.bili.fetch_fav_folders(aid).await
+}
+
+#[tauri::command]
+async fn update_fav_folders(
+    state: State<'_, AppState>,
+    aid: u64,
+    add_ids: Vec<u64>,
+    del_ids: Vec<u64>,
+) -> Result<String, String> {
+    state.bili.update_fav_folders(aid, add_ids, del_ids).await
+}
+
+#[tauri::command]
+async fn get_up_space(
+    state: State<'_, AppState>,
+    mid: u64,
+    page: u32,
+    order: Option<String>,
+    keyword: Option<String>,
+) -> Result<UpSpaceBundle, String> {
+    state
+        .bili
+        .fetch_up_space(
+            mid,
+            page,
+            order.as_deref().unwrap_or("pubdate"),
+            keyword.as_deref().unwrap_or(""),
+        )
+        .await
+}
+
+#[tauri::command]
+async fn get_up_collections(
+    state: State<'_, AppState>,
+    mid: u64,
+) -> Result<Vec<UpCollection>, String> {
+    state.bili.fetch_up_collections(mid).await
+}
+
+#[tauri::command]
+async fn get_bili_ai_summary(
+    state: State<'_, AppState>,
+    bvid: String,
+    cid: u64,
+    up_mid: u64,
+) -> Result<Option<BiliAiSummary>, String> {
+    state.bili.fetch_bili_ai_summary(&bvid, cid, up_mid).await
+}
+
+#[tauri::command]
+async fn get_live_room_detail(
+    state: State<'_, AppState>,
+    room_id: u64,
+) -> Result<LiveRoomDetail, String> {
+    state.bili.fetch_live_room_detail(room_id).await
+}
+
+#[tauri::command]
+async fn action_dislike_rcmd(state: State<'_, AppState>, aid: u64) -> Result<String, String> {
+    state.bili.action_dislike_rcmd(aid).await
+}
+
+#[tauri::command]
+async fn list_accounts(state: State<'_, AppState>) -> Result<Vec<PublicAccountInfo>, String> {
+    Ok(state.bili.list_accounts().await)
+}
+
+#[tauri::command]
+async fn switch_account(state: State<'_, AppState>, mid: u64) -> Result<UserProfile, String> {
+    state.bili.switch_account(mid).await
+}
+
+#[tauri::command]
+async fn remove_account(state: State<'_, AppState>, mid: u64) -> Result<(), String> {
+    state.bili.remove_account(mid).await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn save_episode_resume(
+    state: State<'_, AppState>,
+    key: String,
+    item: EpisodeResume,
+) -> Result<(), String> {
+    state.bili.save_episode_resume(key, item).await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn get_episode_resume(
+    state: State<'_, AppState>,
+    key: String,
+) -> Result<Option<EpisodeResume>, String> {
+    Ok(state.bili.get_episode_resume(&key).await)
+}
+
+#[tauri::command]
+async fn export_backup_json(state: State<'_, AppState>) -> Result<String, String> {
+    state.bili.export_backup_json().await
+}
+
+#[tauri::command]
+async fn import_backup_json(
+    state: State<'_, AppState>,
+    raw: String,
+) -> Result<UserPreferences, String> {
+    state.bili.import_backup_json(&raw).await
+}
+
+#[tauri::command]
+async fn clear_img_cache(state: State<'_, AppState>) -> Result<usize, String> {
+    Ok(state.bili.clear_img_cache().await)
+}
+
+#[tauri::command]
+async fn export_text_file(
+    state: State<'_, AppState>,
+    filename: String,
+    content: String,
+) -> Result<String, String> {
+    state.bili.export_text_file(&filename, &content).await
+}
+
+#[tauri::command]
+async fn save_hd_cover(
+    state: State<'_, AppState>,
+    cover_url: String,
+    filename: String,
+) -> Result<String, String> {
+    state.bili.save_hd_cover(&cover_url, &filename).await
+}
+
+#[tauri::command]
+fn set_window_click_through(app: AppHandle, ignore: bool) -> Result<(), String> {
+    if let Some(window) = app.get_webview_window("main") {
+        window
+            .set_ignore_cursor_events(ignore)
+            .map_err(|e| format!("切换鼠标穿透失败: {}", e))?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn save_current_window_bounds(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    if let Some(window) = app.get_webview_window("main") {
+        let is_max = window.is_maximized().unwrap_or(false);
+        let is_fs = window.is_fullscreen().unwrap_or(false);
+        let is_min = window.is_minimized().unwrap_or(false);
+        if !is_max && !is_fs && !is_min {
+            if let (Ok(pos), Ok(size)) = (window.outer_position(), window.outer_size()) {
+                if size.width >= 900 && size.height >= 600 {
+                    state
+                        .bili
+                        .save_window_bounds(WindowBounds {
+                            x: pos.x,
+                            y: pos.y,
+                            width: size.width,
+                            height: size.height,
+                        })
+                        .await;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn get_dynamic_feed(
+    state: State<'_, AppState>,
+    feed_type: Option<String>,
+    offset: Option<String>,
+    host_mid: Option<u64>,
+) -> Result<(Vec<DynamicPost>, String), String> {
+    state
+        .bili
+        .fetch_dynamic_feed(feed_type.as_deref().unwrap_or("all"), offset, host_mid)
+        .await
+}
+
+#[tauri::command]
+async fn action_like_dynamic(
+    state: State<'_, AppState>,
+    dyn_id: String,
+    like: bool,
+) -> Result<String, String> {
+    state.bili.action_like_dynamic(&dyn_id, like).await
+}
+
+#[tauri::command]
+async fn get_comments_generic(
+    state: State<'_, AppState>,
+    oid: u64,
+    rtype: u32,
+    page: u32,
+    mode: u32,
+) -> Result<Vec<CommentItem>, String> {
+    state
+        .bili
+        .fetch_comments_generic(oid, rtype, page, mode)
+        .await
+}
+
+#[tauri::command]
+async fn get_bookmarks(state: State<'_, AppState>) -> Result<Vec<VideoBookmark>, String> {
+    Ok(state.bili.get_bookmarks().await)
+}
+
+#[tauri::command]
+async fn add_bookmark(state: State<'_, AppState>, bookmark: VideoBookmark) -> Result<(), String> {
+    state.bili.add_bookmark(bookmark).await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn delete_bookmark(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    state.bili.delete_bookmark(&id).await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn search_users(
+    state: State<'_, AppState>,
+    keyword: String,
+    page: u32,
+) -> Result<Vec<UpSearchItem>, String> {
+    state.bili.search_users(&keyword, page).await
+}
+
+#[tauri::command]
+async fn get_danmaku(
+    state: State<'_, AppState>,
+    cid: u64,
+    duration_sec: Option<f64>,
+) -> Result<Vec<DanmakuItem>, String> {
+    state.bili.fetch_danmaku(cid, duration_sec).await
+}
+
+#[tauri::command]
+async fn get_comments(
+    state: State<'_, AppState>,
+    oid: u64,
+    page: u32,
+    mode: u32,
+) -> Result<Vec<CommentItem>, String> {
+    state.bili.fetch_comments(oid, page, mode).await
+}
+
+#[tauri::command]
+async fn get_sponsor_segments(
+    state: State<'_, AppState>,
+    bvid: String,
+) -> Result<Vec<SponsorSegment>, String> {
+    Ok(state.bili.fetch_sponsor_segments(&bvid).await)
+}
+
+#[tauri::command]
+async fn get_subtitles(
+    state: State<'_, AppState>,
+    bvid: String,
+    cid: u64,
+) -> Result<Vec<SubtitleCue>, String> {
+    Ok(state.bili.fetch_subtitles(&bvid, cid).await)
+}
+
+#[tauri::command]
+async fn generate_ai_digest(
+    state: State<'_, AppState>,
+    title: String,
+    cues: Vec<SubtitleCue>,
+) -> Result<Vec<AiChapter>, String> {
+    state.bili.generate_ai_digest(&title, cues).await
+}
+
+#[tauri::command]
+async fn qr_generate(state: State<'_, AppState>) -> Result<QrSession, String> {
+    state.bili.qr_generate().await
+}
+
+#[tauri::command]
+async fn qr_poll(state: State<'_, AppState>, qrcode_key: String) -> Result<QrPollStatus, String> {
+    state.bili.qr_poll(&qrcode_key).await
+}
+
+#[tauri::command]
+async fn get_profile(state: State<'_, AppState>) -> Result<UserProfile, String> {
+    state.bili.fetch_profile().await
+}
+
+#[tauri::command]
+async fn logout(state: State<'_, AppState>) -> Result<(), String> {
+    state.bili.logout().await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn action_like(
+    state: State<'_, AppState>,
+    bvid: String,
+    like: bool,
+) -> Result<String, String> {
+    state.bili.action_like(&bvid, like).await
+}
+
+#[tauri::command]
+async fn action_coin(
+    state: State<'_, AppState>,
+    bvid: String,
+    multiply: u8,
+) -> Result<String, String> {
+    state.bili.action_coin(&bvid, multiply).await
+}
+
+#[tauri::command]
+async fn action_triple(state: State<'_, AppState>, bvid: String) -> Result<String, String> {
+    state.bili.action_triple(&bvid).await
+}
+
+#[tauri::command]
+async fn action_follow(
+    state: State<'_, AppState>,
+    mid: u64,
+    follow: bool,
+) -> Result<String, String> {
+    state.bili.action_follow(mid, follow).await
+}
+
+#[tauri::command]
+async fn post_comment(
+    state: State<'_, AppState>,
+    oid: u64,
+    message: String,
+) -> Result<String, String> {
+    state.bili.post_comment(oid, &message).await
+}
+
+#[tauri::command]
+async fn record_history(state: State<'_, AppState>, item: LocalHistoryItem) -> Result<(), String> {
+    state.bili.store.lock().await.record_history(item);
+    Ok(())
+}
+
+#[tauri::command]
+async fn toggle_watch_later(
+    state: State<'_, AppState>,
+    item: LocalHistoryItem,
+) -> Result<bool, String> {
+    Ok(state.bili.store.lock().await.toggle_watch_later(item))
+}
+
+#[tauri::command]
+async fn get_library(state: State<'_, AppState>) -> Result<LibraryBundle, String> {
+    state.bili.fetch_library().await
+}
+
+#[tauri::command]
+async fn get_popular_weekly(
+    state: State<'_, AppState>,
+) -> Result<(String, Vec<VideoCard>), String> {
+    state.bili.fetch_popular_weekly().await
+}
+
+#[tauri::command]
+async fn get_popular_precious(state: State<'_, AppState>) -> Result<Vec<VideoCard>, String> {
+    state.bili.fetch_popular_precious().await
+}
+
+#[tauri::command]
+async fn get_bangumi_timeline(
+    state: State<'_, AppState>,
+    types: u8,
+) -> Result<Vec<BangumiDay>, String> {
+    state.bili.fetch_bangumi_timeline(types).await
+}
+
+#[tauri::command]
+async fn get_my_bangumi(
+    state: State<'_, AppState>,
+    page: u32,
+) -> Result<Vec<BangumiTimelineItem>, String> {
+    state.bili.fetch_my_bangumi(page).await
+}
+
+#[tauri::command]
+async fn get_bangumi_detail(
+    state: State<'_, AppState>,
+    season_id: u64,
+) -> Result<BangumiDetail, String> {
+    state.bili.fetch_bangumi_detail(season_id).await
+}
+
+#[tauri::command]
+async fn get_pgc_play_info(
+    state: State<'_, AppState>,
+    ep_id: u64,
+    cid: u64,
+    qn: u64,
+    allow_av1: Option<bool>,
+    allow_hevc: Option<bool>,
+) -> Result<PlayInfo, String> {
+    state
+        .bili
+        .fetch_pgc_play_info(
+            ep_id,
+            cid,
+            qn,
+            allow_av1.unwrap_or(false),
+            allow_hevc.unwrap_or(false),
+        )
+        .await
+}
+
+#[tauri::command]
+async fn action_follow_bangumi(
+    state: State<'_, AppState>,
+    season_id: u64,
+    follow: bool,
+) -> Result<String, String> {
+    state.bili.action_follow_bangumi(season_id, follow).await
+}
+
+#[tauri::command]
+async fn get_comment_replies(
+    state: State<'_, AppState>,
+    oid: u64,
+    root: u64,
+    page: u32,
+) -> Result<Vec<CommentItem>, String> {
+    state.bili.fetch_comment_replies(oid, root, page).await
+}
+
+#[tauri::command]
+async fn action_like_comment(
+    state: State<'_, AppState>,
+    oid: u64,
+    rpid: u64,
+    like: bool,
+) -> Result<String, String> {
+    state.bili.action_like_comment(oid, rpid, like).await
+}
+
+#[tauri::command]
+async fn reply_comment(
+    state: State<'_, AppState>,
+    oid: u64,
+    root: u64,
+    parent: u64,
+    message: String,
+) -> Result<String, String> {
+    state.bili.reply_comment(oid, root, parent, &message).await
+}
+
+#[tauri::command]
+async fn get_all_fav_folders(state: State<'_, AppState>) -> Result<Vec<FavFolder>, String> {
+    state.bili.fetch_all_fav_folders().await
+}
+
+#[tauri::command]
+async fn get_fav_folder_medias(
+    state: State<'_, AppState>,
+    media_id: u64,
+    page: u32,
+    keyword: String,
+) -> Result<(Vec<VideoCard>, bool), String> {
+    state
+        .bili
+        .fetch_fav_folder_medias(media_id, page, &keyword)
+        .await
+}
+
+#[tauri::command]
+async fn get_cloud_history(
+    state: State<'_, AppState>,
+    max_oid: u64,
+    view_at: u64,
+    keyword: String,
+) -> Result<HistoryPage, String> {
+    state
+        .bili
+        .fetch_cloud_history(max_oid, view_at, &keyword)
+        .await
+}
+
+#[tauri::command]
+async fn delete_history_item(
+    state: State<'_, AppState>,
+    aid: u64,
+    bvid: String,
+) -> Result<String, String> {
+    state.bili.delete_history_item(aid, &bvid).await
+}
+
+#[tauri::command]
+async fn sync_watch_later(
+    state: State<'_, AppState>,
+    bvid: String,
+    add: bool,
+    item: Option<LocalHistoryItem>,
+) -> Result<bool, String> {
+    state.bili.sync_watch_later(&bvid, add, item).await
+}
+
+#[tauri::command]
+async fn get_followings(
+    state: State<'_, AppState>,
+    page: u32,
+) -> Result<Vec<UpSearchItem>, String> {
+    state.bili.fetch_followings(page).await
+}
+
+#[tauri::command]
+async fn get_live_rooms(
+    state: State<'_, AppState>,
+    page: u32,
+    parent_area_id: Option<u32>,
+    sort_type: Option<String>,
+) -> Result<LiveBundle, String> {
+    state
+        .bili
+        .fetch_live_rooms(
+            page,
+            parent_area_id.unwrap_or(0),
+            sort_type.as_deref().unwrap_or("online"),
+        )
+        .await
+}
+
+#[tauri::command]
+async fn get_live_play_url(
+    state: State<'_, AppState>,
+    room_id: u64,
+) -> Result<String, String> {
+    state.bili.fetch_live_play_url(room_id).await
+}
+
+#[tauri::command]
+async fn get_live_play_info(
+    state: State<'_, AppState>,
+    room_id: u64,
+    qn: Option<u64>,
+) -> Result<LivePlayInfo, String> {
+    state
+        .bili
+        .fetch_live_play_info(room_id, qn.unwrap_or(10000))
+        .await
+}
+
+#[tauri::command]
+async fn start_live_danmaku(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    room_id: u64,
+) -> Result<(), String> {
+    let (uid, buvid, ws_url, token) = state.bili.fetch_live_danmu_info(room_id).await?;
+    state
+        .live_ws
+        .start(app, room_id, uid, buvid, ws_url, token)
+        .await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn stop_live_danmaku(state: State<'_, AppState>) -> Result<(), String> {
+    state.live_ws.stop().await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn send_live_danmaku(
+    state: State<'_, AppState>,
+    room_id: u64,
+    msg: String,
+) -> Result<String, String> {
+    state.bili.send_live_danmaku(room_id, &msg).await
+}
+
+#[tauri::command]
+async fn resolve_input(
+    state: State<'_, AppState>,
+    input: String,
+) -> Result<ResolvedInput, String> {
+    state.bili.resolve_input(&input).await
+}
+
+#[tauri::command]
+async fn search_bangumi(
+    state: State<'_, AppState>,
+    keyword: String,
+    page: u32,
+) -> Result<Vec<BangumiTimelineItem>, String> {
+    state.bili.search_bangumi(&keyword, page).await
+}
+
+#[tauri::command]
+async fn search_live(
+    state: State<'_, AppState>,
+    keyword: String,
+    page: u32,
+) -> Result<Vec<bili::client::LiveRoom>, String> {
+    state.bili.search_live(&keyword, page).await
+}
+
+#[tauri::command]
+async fn get_messages(state: State<'_, AppState>) -> Result<MessagesBundle, String> {
+    state.bili.fetch_messages().await
+}
+
+#[tauri::command]
+async fn download_media(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    task_id: Option<String>,
+    title: Option<String>,
+    kind: Option<String>,
+    media_url: String,
+    filename: String,
+) -> Result<String, String> {
+    let tid = task_id.unwrap_or_else(|| format!("dl-{}", filename));
+    let t = title.unwrap_or_else(|| filename.clone());
+    let k = kind.unwrap_or_else(|| {
+        if filename.ends_with(".m4a") {
+            "m4a".into()
+        } else {
+            "mp4".into()
+        }
+    });
+    state
+        .bili
+        .download_media_to_downloads(&app, &tid, &t, &k, &media_url, &filename)
+        .await
+}
+
+#[tauri::command]
+fn open_downloads_folder() -> Result<(), String> {
+    let base_dir = dirs::download_dir()
+        .or_else(dirs::desktop_dir)
+        .unwrap_or_else(|| std::path::PathBuf::from("."))
+        .join("BiliKino");
+    let _ = std::fs::create_dir_all(&base_dir);
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("explorer")
+            .arg(&base_dir)
+            .spawn()
+            .map_err(|e| format!("无法打开目录: {}", e))?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn reveal_in_explorer(path: String) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        let p = std::path::Path::new(&path);
+        if p.exists() {
+            std::process::Command::new("explorer")
+                .args(["/select,", &path])
+                .spawn()
+                .map_err(|e| format!("无法定位文件: {}", e))?;
+        } else {
+            open_downloads_folder()?;
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn hide_to_tray(window: tauri::WebviewWindow) -> Result<(), String> {
+    window.hide().map_err(|e| format!("隐藏到托盘失败: {}", e))
+}
+
+#[tauri::command]
+fn quit_app(app: AppHandle) {
+    app.exit(0);
+}
+
+#[tauri::command]
+fn set_window_fullscreen(
+    window: tauri::WebviewWindow,
+    fullscreen: bool,
+) -> Result<bool, String> {
+    if fullscreen && window.is_maximized().unwrap_or(false) {
+        let _ = window.unmaximize();
+    }
+    window
+        .set_fullscreen(fullscreen)
+        .map_err(|e| format!("切换全屏失败: {}", e))?;
+    Ok(window.is_fullscreen().unwrap_or(fullscreen))
+}
+
+fn apply_native_backdrop(window: &tauri::WebviewWindow, mode: &str, dark: bool, opacity: f64) {
+    #[cfg(target_os = "windows")]
+    {
+        let _ = window_vibrancy::clear_acrylic(window);
+        let _ = window_vibrancy::clear_mica(window);
+        let _ = window_vibrancy::clear_tabbed(window);
+        match mode {
+            "acrylic" => {
+                let a = if dark {
+                    (opacity.clamp(0.06, 0.78) * 140.0).round().clamp(16.0, 118.0) as u8
+                } else {
+                    (opacity.clamp(0.06, 0.78) * 95.0).round().clamp(10.0, 76.0) as u8
+                };
+                let tint = if dark {
+                    Some((14, 16, 22, a))
+                } else {
+                    Some((244, 248, 255, a))
+                };
+                if window_vibrancy::apply_acrylic(window, tint).is_err() {
+                    let _ = window_vibrancy::apply_tabbed(window, Some(dark))
+                        .or_else(|_| window_vibrancy::apply_mica(window, Some(dark)));
+                }
+            }
+            "mica" if window_vibrancy::apply_tabbed(window, Some(dark)).is_err() => {
+                let _ = window_vibrancy::apply_mica(window, Some(dark));
+            }
+            _ => {}
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (window, mode, dark, opacity);
+    }
+}
+
+#[tauri::command]
+fn set_window_backdrop(
+    app: AppHandle,
+    mode: String,
+    dark: bool,
+    opacity: f64,
+) -> Result<(), String> {
+    if let Some(window) = app.get_webview_window("main") {
+        apply_native_backdrop(&window, &mode, dark, opacity);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn get_prefs(state: State<'_, AppState>) -> Result<UserPreferences, String> {
+    Ok(state.bili.get_prefs().await)
+}
+
+#[tauri::command]
+async fn save_prefs(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    prefs: UserPreferences,
+) -> Result<(), String> {
+    if let Some(window) = app.get_webview_window("main") {
+        let mode = if prefs.wallpaper == "custom" && !prefs.custom_wallpaper.is_empty() {
+            "wallpaper"
+        } else {
+            prefs.backdrop_mode.as_str()
+        };
+        apply_native_backdrop(&window, mode, prefs.theme == "dark", prefs.glass_opacity);
+    }
+    state.bili.save_prefs(prefs).await;
+    Ok(())
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .setup(|app| {
+            let proxy = tauri::async_runtime::block_on(proxy::start_proxy_server());
+            let bili = Arc::new(BiliClient::new(proxy));
+            let initial_prefs = tauri::async_runtime::block_on(bili.get_prefs());
+            let initial_bounds = tauri::async_runtime::block_on(bili.get_window_bounds());
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.set_shadow(true);
+                if let Some(b) = initial_bounds {
+                    if b.width >= 900 && b.height >= 600 && b.width <= 3840 && b.height <= 2160 {
+                        let _ = window.set_size(tauri::PhysicalSize::new(b.width, b.height));
+                        if b.x > -200 && b.y > -100 && b.x < 3400 && b.y < 1800 {
+                            let _ = window.set_position(tauri::PhysicalPosition::new(b.x, b.y));
+                        }
+                    }
+                }
+                let mode = if initial_prefs.wallpaper == "custom"
+                    && !initial_prefs.custom_wallpaper.is_empty()
+                {
+                    "wallpaper"
+                } else {
+                    initial_prefs.backdrop_mode.as_str()
+                };
+                apply_native_backdrop(
+                    &window,
+                    mode,
+                    initial_prefs.theme == "dark",
+                    initial_prefs.glass_opacity,
+                );
+            }
+            let live_ws = Arc::new(LiveWsManager::new());
+            app.manage(AppState { bili, live_ws });
+
+            // Native Windows System Tray Icon (show / toggle audio / quit)
+            let show_i = MenuItem::with_id(app, "show", "打开 BiliKino 主窗口", true, None::<&str>)?;
+            let toggle_audio_i =
+                MenuItem::with_id(app, "toggle_audio", "暂停 / 继续伴听电台", true, None::<&str>)?;
+            let quit_i = MenuItem::with_id(app, "quit", "彻底退出 BiliKino", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&show_i, &toggle_audio_i, &quit_i])?;
+
+            let mut tray_builder = TrayIconBuilder::with_id("bilikino-tray")
+                .menu(&menu)
+                .tooltip("BiliKino · 哔哩映社")
+                .on_menu_event(|app, event| match event.id.as_ref() {
+                    "show" => {
+                        if let Some(w) = app.get_webview_window("main") {
+                            let _ = w.show();
+                            let _ = w.unminimize();
+                            let _ = w.set_focus();
+                        }
+                    }
+                    "toggle_audio" => {
+                        let _ = app.emit("tray-toggle-audio", ());
+                    }
+                    "quit" => {
+                        app.exit(0);
+                    }
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        let app = tray.app_handle();
+                        if let Some(w) = app.get_webview_window("main") {
+                            let _ = w.show();
+                            let _ = w.unminimize();
+                            let _ = w.set_focus();
+                        }
+                    }
+                });
+
+            if let Some(icon) = app.default_window_icon().cloned() {
+                tray_builder = tray_builder.icon(icon);
+            }
+            let _ = tray_builder.build(app);
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_recommend,
+            get_popular,
+            get_ranking,
+            get_bangumi,
+            get_dynamic,
+            get_dynamic_feed,
+            action_like_dynamic,
+            get_comments_generic,
+            get_bookmarks,
+            add_bookmark,
+            delete_bookmark,
+            search_videos,
+            get_hot_search,
+            get_partition_feed,
+            get_online_count,
+            publish_dynamic,
+            repost_dynamic,
+            get_bangumi_index,
+            set_window_backdrop,
+            post_comment_generic,
+            delete_comment,
+            action_like_comment_generic,
+            create_fav_folder,
+            clear_watched_watch_later,
+            get_following_tags,
+            get_followings_by_tag,
+            search_suggest,
+            get_video_detail,
+            get_play_info,
+            get_videoshot,
+            send_danmaku,
+            get_saved_progress,
+            report_cloud_history,
+            get_fav_folders,
+            update_fav_folders,
+            get_up_space,
+            get_up_collections,
+            get_bili_ai_summary,
+            get_live_room_detail,
+            action_dislike_rcmd,
+            list_accounts,
+            switch_account,
+            remove_account,
+            save_episode_resume,
+            get_episode_resume,
+            export_backup_json,
+            import_backup_json,
+            clear_img_cache,
+            export_text_file,
+            save_hd_cover,
+            set_window_click_through,
+            save_current_window_bounds,
+            search_users,
+            get_danmaku,
+            get_comments,
+            get_sponsor_segments,
+            get_subtitles,
+            generate_ai_digest,
+            qr_generate,
+            qr_poll,
+            get_profile,
+            logout,
+            action_like,
+            action_coin,
+            action_triple,
+            action_follow,
+            post_comment,
+            record_history,
+            toggle_watch_later,
+            get_library,
+            get_prefs,
+            save_prefs,
+            get_popular_weekly,
+            get_popular_precious,
+            get_bangumi_timeline,
+            get_my_bangumi,
+            get_bangumi_detail,
+            get_pgc_play_info,
+            action_follow_bangumi,
+            get_comment_replies,
+            action_like_comment,
+            reply_comment,
+            get_all_fav_folders,
+            get_fav_folder_medias,
+            get_cloud_history,
+            delete_history_item,
+            sync_watch_later,
+            get_followings,
+            get_live_rooms,
+            get_live_play_url,
+            get_live_play_info,
+            start_live_danmaku,
+            stop_live_danmaku,
+            send_live_danmaku,
+            resolve_input,
+            search_bangumi,
+            search_live,
+            get_messages,
+            download_media,
+            open_downloads_folder,
+            reveal_in_explorer,
+            hide_to_tray,
+            quit_app,
+            set_window_fullscreen,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running BiliKino");
+}

@@ -1,0 +1,1137 @@
+﻿import { useEffect, useRef, useState } from "react";
+import { motion, AnimatePresence } from "motion/react";
+import {
+  X,
+  RefreshCw,
+  CheckCircle2,
+  Smartphone,
+  ShieldCheck,
+  ShieldAlert,
+  Sparkles,
+  Sun,
+  Moon,
+  Bookmark,
+  Check,
+  Loader2,
+  Focus,
+  Volume2,
+  Image as ImageIcon,
+  Subtitles,
+  Ban,
+  AppWindow,
+} from "lucide-react";
+import {
+  api,
+  type AudioProfile,
+  type FavFolder,
+  type QrSession,
+  type UserPreferences,
+  type UserProfile,
+} from "../lib/api";
+
+/* -------------------------------------------------------------------------- */
+/* 1. Bilibili QR Login Modal (Liquid Glass)                                  */
+/* -------------------------------------------------------------------------- */
+export function QrLoginModal({
+  open,
+  onClose,
+  onLoggedIn,
+}: {
+  open: boolean;
+  onClose: () => void;
+  onLoggedIn: (profile: UserProfile) => void;
+}) {
+  const [session, setSession] = useState<QrSession | null>(null);
+  const [statusText, setStatusText] = useState("请打开哔哩哔哩手机 App 扫码登录");
+  const [loading, setLoading] = useState(false);
+  const onLoggedInRef = useRef(onLoggedIn);
+  const onCloseRef = useRef(onClose);
+  onLoggedInRef.current = onLoggedIn;
+  onCloseRef.current = onClose;
+
+  const loadQr = async () => {
+    setLoading(true);
+    setStatusText("正在生成登录二维码…");
+    try {
+      const qr = await api.qrGenerate();
+      setSession(qr);
+      setStatusText("请使用哔哩哔哩 App 扫一扫");
+    } catch (e) {
+      setStatusText(String(e));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (open) loadQr();
+    else setSession(null);
+  }, [open]);
+
+  useEffect(() => {
+    if (!open || !session) return;
+    let alive = true;
+    const timer = window.setInterval(async () => {
+      try {
+        const res = await api.qrPoll(session.qrcode_key);
+        if (!alive) return;
+        if (res.code === 0 && res.profile) {
+          setStatusText("登录成功");
+          onLoggedInRef.current(res.profile);
+          onCloseRef.current();
+        } else if (res.code === 86090) {
+          setStatusText("已扫码，请在手机上点击确认登录");
+        } else if (res.code === 86038) {
+          setStatusText("二维码已过期，请点击刷新");
+        }
+      } catch {
+        // ignore transient poll hiccup
+      }
+    }, 2000);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+    };
+  }, [open, session]);
+
+  return (
+    <AnimatePresence>
+      {open && (
+        <motion.div
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.16 }}
+          onClick={onClose}
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          style={{
+            background: "rgba(0, 0, 0, 0.44)",
+            backdropFilter: "blur(8px)",
+          }}
+        >
+          <motion.div
+            initial={{ opacity: 0, scale: 0.95 }}
+            animate={{ opacity: 1, scale: 1 }}
+            exit={{ opacity: 0, scale: 0.96 }}
+            transition={{ duration: 0.2, ease: [0.23, 1, 0.32, 1] }}
+            onClick={(e) => e.stopPropagation()}
+            className="lg-modal w-full max-w-sm rounded-[24px] p-6 text-center relative"
+          >
+            <button
+              onClick={onClose}
+              className="absolute top-4 right-4 w-8 h-8 rounded-full flex items-center justify-center pressable hover:bg-[var(--surface-hover)]"
+              style={{ color: "var(--fg-secondary)" }}
+            >
+              <X size={16} />
+            </button>
+
+            <div className="flex items-center justify-center gap-2 text-[15px] font-semibold">
+              <Smartphone size={17} style={{ color: "var(--brand)" }} />
+              <span>哔哩哔哩扫码登录</span>
+            </div>
+            <p
+              className="text-[12px] mt-1.5"
+              style={{ color: "var(--fg-secondary)" }}
+            >
+              Cookie 仅保存在本机，绝不经过第三方服务器
+            </p>
+
+            <div className="mt-5 mx-auto w-[216px] h-[216px] rounded-[18px] bg-white p-3 flex items-center justify-center shadow-lg overflow-hidden">
+              {loading || !session ? (
+                <RefreshCw
+                  size={24}
+                  className="animate-spin text-neutral-500"
+                />
+              ) : (
+                <div
+                  className="w-full h-full [&>svg]:w-full [&>svg]:h-full"
+                  dangerouslySetInnerHTML={{ __html: session.svg }}
+                />
+              )}
+            </div>
+
+            <div className="mt-4 flex items-center justify-center gap-1.5 text-[12.5px] font-medium">
+              <CheckCircle2
+                size={14}
+                style={{ color: "var(--brand)" }}
+                className="shrink-0"
+              />
+              <span>{statusText}</span>
+            </div>
+
+            <button
+              onClick={loadQr}
+              className="mt-4 h-8 px-4 rounded-full text-[12px] font-medium pressable hover:bg-[var(--surface-hover)]"
+              style={{ color: "var(--fg-secondary)" }}
+            >
+              刷新二维码
+            </button>
+          </motion.div>
+        </motion.div>
+      )}
+    </AnimatePresence>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/* 3. Preferences Modal (Liquid Glass — Zen, Danmaku Shield, Audio DSP, AI)   */
+/* -------------------------------------------------------------------------- */
+export function SettingsModal({
+  open,
+  prefs,
+  onClose,
+  onSave,
+}: {
+  open: boolean;
+  prefs: UserPreferences;
+  onClose: () => void;
+  onSave: (next: UserPreferences) => void;
+}) {
+  const [draft, setDraft] = useState(prefs);
+
+  useEffect(() => {
+    if (open) setDraft(prefs);
+  }, [open, prefs]);
+
+  const commit = (patch: Partial<UserPreferences>) => {
+    const next = { ...draft, ...patch };
+    setDraft(next);
+    onSave(next);
+  };
+
+  return (
+    <AnimatePresence>
+      {open && (
+        <motion.div
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.16 }}
+          onClick={onClose}
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          style={{
+            background: "rgba(0, 0, 0, 0.44)",
+            backdropFilter: "blur(8px)",
+          }}
+        >
+          <motion.div
+            initial={{ opacity: 0, scale: 0.95 }}
+            animate={{ opacity: 1, scale: 1 }}
+            exit={{ opacity: 0, scale: 0.96 }}
+            transition={{ duration: 0.2, ease: [0.23, 1, 0.32, 1] }}
+            onClick={(e) => e.stopPropagation()}
+            className="lg-modal w-full max-w-[460px] max-h-[85vh] overflow-y-auto kino-scroll rounded-[24px] p-6 space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="text-[16px] font-semibold tracking-[-0.02em]">
+                BiliKino 偏好设置
+              </h2>
+              <button
+                onClick={onClose}
+                className="w-8 h-8 rounded-full flex items-center justify-center pressable hover:bg-[var(--surface-hover)]"
+                style={{ color: "var(--fg-secondary)" }}
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            {/* Appearance */}
+            <div className="flex items-center justify-between">
+              <div>
+                <div className="text-[13.5px] font-medium">外观主题</div>
+                <div
+                  className="text-[11.5px]"
+                  style={{ color: "var(--fg-muted)" }}
+                >
+                  明亮玻璃画廊 / 电影石墨暗房
+                </div>
+              </div>
+              <div
+                className="p-1 rounded-full flex items-center gap-1"
+                style={{ background: "var(--input-bg)" }}
+              >
+                <button
+                  onClick={() => commit({ theme: "light" })}
+                  className="h-7 px-3 rounded-full text-[12px] font-medium flex items-center gap-1.5 pressable"
+                  style={{
+                    background:
+                      draft.theme === "light"
+                        ? "var(--surface)"
+                        : "transparent",
+                  }}
+                >
+                  <Sun size={12} /> 浅色
+                </button>
+                <button
+                  onClick={() => commit({ theme: "dark" })}
+                  className="h-7 px-3 rounded-full text-[12px] font-medium flex items-center gap-1.5 pressable"
+                  style={{
+                    background:
+                      draft.theme === "dark"
+                        ? "var(--surface-active)"
+                        : "transparent",
+                    color:
+                      draft.theme === "dark"
+                        ? "var(--surface-active-fg)"
+                        : undefined,
+                  }}
+                >
+                  <Moon size={12} /> 深色
+                </button>
+              </div>
+            </div>
+
+            {/* 6 One-Click Visual Theme Presets + Native Translucency + Dynamic Video Wallpaper */}
+            <div
+              className="space-y-3 pt-3.5"
+              style={{ borderTop: "1px solid var(--divider)" }}
+            >
+              <div className="flex items-center gap-2 text-[13.5px] font-medium">
+                <ImageIcon size={15} style={{ color: "var(--brand)" }} />
+                <span>一键换装 · 苹果级液态玻璃皮肤</span>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2 text-[11.5px]">
+                {(
+                  [
+                    {
+                      id: "acrylic",
+                      label: "冰川透明",
+                      sub: "桌面实时透底",
+                      swatch:
+                        "linear-gradient(135deg, rgba(215,232,250,0.85), rgba(245,250,255,0.55))",
+                      patch: {
+                        theme: "light" as const,
+                        backdrop_mode: "acrylic" as const,
+                        theme_preset: "acrylic" as const,
+                        wallpaper: "none",
+                        glass_opacity: 0.16,
+                      },
+                    },
+                    {
+                      id: "mica",
+                      label: "云母通透",
+                      sub: "Win11 原生采色",
+                      swatch:
+                        "linear-gradient(135deg, rgba(226,232,240,0.9), rgba(203,213,225,0.7))",
+                      patch: {
+                        theme: "light" as const,
+                        backdrop_mode: "mica" as const,
+                        theme_preset: "mica" as const,
+                        wallpaper: "none",
+                      },
+                    },
+                    {
+                      id: "dark_cinema",
+                      label: "暗夜影院",
+                      sub: "深黑通透流光",
+                      swatch:
+                        "linear-gradient(135deg, #0b1830, #1f1433)",
+                      patch: {
+                        theme: "dark" as const,
+                        backdrop_mode: "pure" as const,
+                        theme_preset: "dark_cinema" as const,
+                        wallpaper: "none",
+                      },
+                    },
+                    {
+                      id: "sky",
+                      label: "晴空微光",
+                      sub: "清澈蓝白折射",
+                      swatch:
+                        "linear-gradient(135deg, #7cc6ff, #dff0ff)",
+                      patch: {
+                        theme: "light" as const,
+                        backdrop_mode: "pure" as const,
+                        theme_preset: "sky" as const,
+                        wallpaper: "none",
+                      },
+                    },
+                    {
+                      id: "sakura",
+                      label: "樱落物语",
+                      sub: "柔和淡樱微光",
+                      swatch:
+                        "linear-gradient(135deg, #ff9ebe, #ffe4ee)",
+                      patch: {
+                        theme: "light" as const,
+                        backdrop_mode: "pure" as const,
+                        theme_preset: "sakura" as const,
+                        wallpaper: "none",
+                      },
+                    },
+                  ]
+                ).map((preset) => {
+                  const active =
+                    draft.wallpaper !== "custom" &&
+                    (draft.theme_preset || "acrylic") === preset.id;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => commit(preset.patch)}
+                      className={`p-2 rounded-[14px] text-left pressable space-y-1.5 ${
+                        active ? "lg-lens" : "lg-surface"
+                      }`}
+                    >
+                      <div
+                        className="h-7 rounded-lg ring-1 ring-black/10"
+                        style={{ background: preset.swatch }}
+                      />
+                      <div className="font-semibold leading-tight">
+                        {preset.label}
+                      </div>
+                      <div
+                        className="text-[10px] leading-tight"
+                        style={{ color: "var(--fg-muted)" }}
+                      >
+                        {preset.sub}
+                      </div>
+                    </button>
+                  );
+                })}
+
+                <label
+                  className={`p-2 rounded-[14px] text-left cursor-pointer pressable space-y-1.5 ${
+                    draft.wallpaper === "custom" ? "lg-lens" : "lg-surface"
+                  }`}
+                >
+                  <div
+                    className="h-7 rounded-lg ring-1 ring-black/10 flex items-center justify-center text-[10px] font-medium"
+                    style={{ background: "var(--input-bg)" }}
+                  >
+                    图片 / MP4
+                  </div>
+                  <div className="font-semibold leading-tight">自定义壁纸</div>
+                  <div
+                    className="text-[10px] leading-tight"
+                    style={{ color: "var(--fg-muted)" }}
+                  >
+                    支持照片/动态视频
+                  </div>
+                  <input
+                    type="file"
+                    accept="image/*,video/mp4,video/webm"
+                    className="hidden"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (!file) return;
+                      if (file.type.startsWith("video/")) {
+                        if (file.size > 24 * 1024 * 1024) {
+                          return;
+                        }
+                        const reader = new FileReader();
+                        reader.onload = () => {
+                          commit({
+                            backdrop_mode: "wallpaper",
+                            theme_preset: "custom",
+                            wallpaper: "custom",
+                            custom_wallpaper: String(reader.result || ""),
+                          });
+                        };
+                        reader.readAsDataURL(file);
+                        return;
+                      }
+                      const reader = new FileReader();
+                      reader.onload = () => {
+                        const img = new Image();
+                        img.onload = () => {
+                          const maxW = 1920;
+                          const scale = Math.min(1, maxW / img.width);
+                          const c = document.createElement("canvas");
+                          c.width = Math.round(img.width * scale);
+                          c.height = Math.round(img.height * scale);
+                          c.getContext("2d")?.drawImage(img, 0, 0, c.width, c.height);
+                          const dataUrl = c.toDataURL("image/jpeg", 0.84);
+                          commit({
+                            backdrop_mode: "wallpaper",
+                            theme_preset: "custom",
+                            wallpaper: "custom",
+                            custom_wallpaper: dataUrl,
+                          });
+                        };
+                        img.src = String(reader.result || "");
+                      };
+                      reader.readAsDataURL(file);
+                    }}
+                  />
+                </label>
+              </div>
+
+              {(draft.backdrop_mode || "acrylic") === "acrylic" &&
+                draft.wallpaper !== "custom" && (
+                  <div className="space-y-1">
+                    <div
+                      className="flex items-center justify-between text-[11.5px]"
+                      style={{ color: "var(--fg-secondary)" }}
+                    >
+                      <span>玻璃遮罩浓度（越低越通透）</span>
+                      <span className="tabular font-mono">
+                        {Math.round((draft.glass_opacity ?? 0.2) * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.06}
+                      max={0.65}
+                      step={0.02}
+                      value={draft.glass_opacity ?? 0.2}
+                      onChange={(e) =>
+                        commit({ glass_opacity: Number(e.target.value) })
+                      }
+                      className="w-full accent-[var(--brand)]"
+                    />
+                  </div>
+                )}
+
+              <div className="grid grid-cols-2 gap-2 pt-1 text-[12px]">
+                <button
+                  type="button"
+                  onClick={() =>
+                    commit({ ambient_glow: !(draft.ambient_glow !== false) })
+                  }
+                  className={`h-9 px-3 rounded-xl flex items-center justify-between pressable ${
+                    draft.ambient_glow !== false ? "lg-accent-btn" : "lg-surface"
+                  }`}
+                >
+                  <span>播放流光溢彩</span>
+                  <span>{draft.ambient_glow !== false ? "开" : "关"}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    commit({ block_pcdn: !(draft.block_pcdn !== false) })
+                  }
+                  className={`h-9 px-3 rounded-xl flex items-center justify-between pressable ${
+                    draft.block_pcdn !== false ? "lg-accent-btn" : "lg-surface"
+                  }`}
+                >
+                  <span>防 PCDN 优选</span>
+                  <span>{draft.block_pcdn !== false ? "开" : "关"}</span>
+                </button>
+              </div>
+
+              <div className="flex items-center justify-between gap-2 pt-1 text-[12px]">
+                <span>过滤首页 60 秒以内短视频</span>
+                <TogglePill
+                  checked={(draft.min_rcmd_duration || 0) >= 60}
+                  onChange={() =>
+                    commit({
+                      min_rcmd_duration:
+                        (draft.min_rcmd_duration || 0) >= 60 ? 0 : 60,
+                    })
+                  }
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-2 pt-0.5 text-[12px]">
+                <span>剪贴板纯 B站链接自动提醒</span>
+                <TogglePill
+                  checked={Boolean(draft.clipboard_sniff)}
+                  onChange={() =>
+                    commit({ clipboard_sniff: !draft.clipboard_sniff })
+                  }
+                />
+              </div>
+
+              {/* One-Click JSON Config Backup & Restore + Clear Image Cache */}
+              <div className="flex items-center gap-2 pt-1 text-[11.5px]">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const json = await api.exportBackupJson();
+                    const p = await api.exportTextFile("BiliKino_backup_v1.json", json);
+                    api.revealInExplorer(p).catch(() => {});
+                  }}
+                  className="lg-surface flex-1 h-8 rounded-full font-medium pressable"
+                >
+                  导出配置备份
+                </button>
+                <label className="lg-surface flex-1 h-8 rounded-full font-medium flex items-center justify-center cursor-pointer pressable">
+                  导入配置备份
+                  <input
+                    type="file"
+                    accept="application/json,.json"
+                    className="hidden"
+                    onChange={async (e) => {
+                      const file = e.target.files?.[0];
+                      if (!file) return;
+                      const txt = await file.text();
+                      const restored = await api.importBackupJson(txt);
+                      setDraft(restored);
+                      onSave(restored);
+                    }}
+                  />
+                </label>
+                <button
+                  type="button"
+                  onClick={() => api.clearImgCache()}
+                  className="lg-surface h-8 px-3 rounded-full font-medium pressable"
+                >
+                  清图缓
+                </button>
+              </div>
+            </div>
+
+            {/* Auto-Play Next Video */}
+            <div
+              className="flex items-center justify-between pt-3.5"
+              style={{ borderTop: "1px solid var(--divider)" }}
+            >
+              <div>
+                <div className="text-[13.5px] font-medium">
+                  播完自动连播（5 秒倒计时可取消）
+                </div>
+                <div
+                  className="text-[11.5px]"
+                  style={{ color: "var(--fg-muted)" }}
+                >
+                  自动顺延播放下一 P、合集下一集或相关推荐视频
+                </div>
+              </div>
+              <TogglePill
+                checked={draft.auto_play_next !== false}
+                onChange={() =>
+                  commit({ auto_play_next: !(draft.auto_play_next !== false) })
+                }
+              />
+            </div>
+
+            {/* Video Subtitles Overlay */}
+            <div
+              className="flex items-center justify-between pt-3.5"
+              style={{ borderTop: "1px solid var(--divider)" }}
+            >
+              <div className="flex items-start gap-2.5">
+                <Subtitles
+                  size={16}
+                  className="mt-0.5 shrink-0"
+                  style={{ color: "var(--brand)" }}
+                />
+                <div>
+                  <div className="text-[13.5px] font-medium">
+                    画面底部实时渲染 CC / AI 字幕
+                  </div>
+                  <div
+                    className="text-[11.5px]"
+                    style={{ color: "var(--fg-muted)" }}
+                  >
+                    播放带字幕视频时自动叠加清晰字幕条
+                  </div>
+                </div>
+              </div>
+              <TogglePill
+                checked={draft.subtitle_on_video}
+                onChange={() =>
+                  commit({ subtitle_on_video: !draft.subtitle_on_video })
+                }
+              />
+            </div>
+
+            {/* Zen Mode */}
+            <div
+              className="flex items-center justify-between pt-3.5"
+              style={{ borderTop: "1px solid var(--divider)" }}
+            >
+              <div className="flex items-start gap-2.5">
+                <Focus
+                  size={16}
+                  className="mt-0.5 shrink-0"
+                  style={{ color: "var(--brand)" }}
+                />
+                <div>
+                  <div className="text-[13.5px] font-medium">
+                    专注模式（Zen Mode）
+                  </div>
+                  <div
+                    className="text-[11.5px]"
+                    style={{ color: "var(--fg-muted)" }}
+                  >
+                    隐藏首页算法推荐与热门，仅保留搜索、动态与片库
+                  </div>
+                </div>
+              </div>
+              <TogglePill
+                checked={draft.zen_mode}
+                onChange={() => commit({ zen_mode: !draft.zen_mode })}
+              />
+            </div>
+
+            {/* Minimize to Windows System Tray */}
+            <div
+              className="flex items-center justify-between pt-3.5"
+              style={{ borderTop: "1px solid var(--divider)" }}
+            >
+              <div className="flex items-start gap-2.5">
+                <AppWindow
+                  size={16}
+                  className="mt-0.5 shrink-0"
+                  style={{ color: "var(--brand)" }}
+                />
+                <div>
+                  <div className="text-[13.5px] font-medium">
+                    关闭窗口时缩入系统托盘
+                  </div>
+                  <div
+                    className="text-[11.5px]"
+                    style={{ color: "var(--fg-muted)" }}
+                  >
+                    后台继续播放伴听电台与下载任务，托盘右键可彻底退出
+                  </div>
+                </div>
+              </div>
+              <TogglePill
+                checked={draft.minimize_to_tray}
+                onChange={() =>
+                  commit({ minimize_to_tray: !draft.minimize_to_tray })
+                }
+              />
+            </div>
+
+            {/* Content Purification: Blocked UPs + Blocked Title Keywords */}
+            <div
+              className="space-y-2.5 pt-3.5"
+              style={{ borderTop: "1px solid var(--divider)" }}
+            >
+              <div className="flex items-center gap-2 text-[13.5px] font-medium">
+                <Ban size={15} style={{ color: "var(--brand)" }} />
+                <span>首页内容净化（屏蔽 UP 主与关键词）</span>
+              </div>
+              <input
+                value={draft.blocked_keywords}
+                onChange={(e) => commit({ blocked_keywords: e.target.value })}
+                placeholder="屏蔽包含这些关键词的视频（逗号分隔，如 标题党,营销号）…"
+                className="w-full h-9 px-3 rounded-xl text-[12.5px] outline-none"
+                style={{
+                  background: "var(--input-bg)",
+                  color: "var(--fg)",
+                }}
+              />
+              {draft.blocked_ups.length > 0 && (
+                <div className="flex flex-wrap gap-1.5 pt-0.5">
+                  {draft.blocked_ups.map((u) => (
+                    <span
+                      key={u.mid}
+                      className="inline-flex items-center gap-1 h-7 pl-2.5 pr-1.5 rounded-full text-[11.5px]"
+                      style={{
+                        background: "var(--surface)",
+                        color: "var(--fg-secondary)",
+                      }}
+                    >
+                      <span className="max-w-[120px] truncate">{u.name}</span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          commit({
+                            blocked_ups: draft.blocked_ups.filter(
+                              (x) => x.mid !== u.mid,
+                            ),
+                          })
+                        }
+                        title="解除屏蔽"
+                        className="w-4.5 h-4.5 rounded-full flex items-center justify-center hover:bg-[var(--surface-hover)]"
+                      >
+                        <X size={11} />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* SponsorBlock */}
+            <div
+              className="flex items-center justify-between pt-3.5"
+              style={{ borderTop: "1px solid var(--divider)" }}
+            >
+              <div className="flex items-start gap-2.5">
+                <ShieldCheck
+                  size={16}
+                  className="mt-0.5 shrink-0"
+                  style={{ color: "var(--brand)" }}
+                />
+                <div>
+                  <div className="text-[13.5px] font-medium">
+                    SponsorBlock 自动跳过恰饭
+                  </div>
+                  <div
+                    className="text-[11.5px]"
+                    style={{ color: "var(--fg-muted)" }}
+                  >
+                    在进度条标记并自动跳过口播广告片段
+                  </div>
+                </div>
+              </div>
+              <TogglePill
+                checked={draft.sponsor_block}
+                onChange={() => commit({ sponsor_block: !draft.sponsor_block })}
+              />
+            </div>
+
+            {/* Smart Danmaku Shield */}
+            <div
+              className="space-y-3 pt-3.5"
+              style={{ borderTop: "1px solid var(--divider)" }}
+            >
+              <div className="flex items-center gap-2 text-[13.5px] font-medium">
+                <ShieldAlert size={15} style={{ color: "var(--brand)" }} />
+                <span>弹幕智能净化与防剧透盾</span>
+              </div>
+              <div className="flex items-center justify-between text-[12.5px]">
+                <span style={{ color: "var(--fg-secondary)" }}>
+                  重复刷屏自动合并为气泡（如 哈哈 ×18）
+                </span>
+                <TogglePill
+                  checked={draft.danmaku_merge}
+                  onChange={() =>
+                    commit({ danmaku_merge: !draft.danmaku_merge })
+                  }
+                />
+              </div>
+              <div className="flex items-center justify-between text-[12.5px]">
+                <span style={{ color: "var(--fg-secondary)" }}>
+                  一键防剧透盾（过滤剧透词与打卡水弹幕）
+                </span>
+                <TogglePill
+                  checked={draft.danmaku_anti_spoiler}
+                  onChange={() =>
+                    commit({
+                      danmaku_anti_spoiler: !draft.danmaku_anti_spoiler,
+                    })
+                  }
+                />
+              </div>
+              <input
+                value={draft.danmaku_blocked_words}
+                onChange={(e) =>
+                  commit({ danmaku_blocked_words: e.target.value })
+                }
+                placeholder="自定义屏蔽词（用英文或中文逗号分隔）…"
+                className="w-full h-9 px-3 rounded-xl text-[12.5px] outline-none"
+                style={{
+                  background: "var(--input-bg)",
+                  color: "var(--fg)",
+                }}
+              />
+            </div>
+
+            {/* Default Cinema Audio DSP */}
+            <div
+              className="flex items-center justify-between pt-3.5"
+              style={{ borderTop: "1px solid var(--divider)" }}
+            >
+              <div className="flex items-center gap-2 text-[13.5px] font-medium">
+                <Volume2 size={15} style={{ color: "var(--brand)" }} />
+                <span>影院声效引擎</span>
+              </div>
+              <div
+                className="p-1 rounded-full flex items-center gap-0.5 text-[11.5px]"
+                style={{ background: "var(--input-bg)" }}
+              >
+                {(
+                  [
+                    ["normal", "标准"],
+                    ["night", "夜间均衡"],
+                    ["voice", "人声清晰"],
+                  ] as [AudioProfile, string][]
+                ).map(([id, label]) => (
+                  <button
+                    key={id}
+                    onClick={() => commit({ audio_profile: id })}
+                    className="h-7 px-2.5 rounded-full font-medium pressable"
+                    style={{
+                      background:
+                        draft.audio_profile === id
+                          ? "var(--surface)"
+                          : "transparent",
+                      color:
+                        draft.audio_profile === id
+                          ? "var(--brand)"
+                          : "var(--fg-secondary)",
+                    }}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Optional BYOK AI Digest */}
+            <div
+              className="space-y-2.5 pt-3.5"
+              style={{ borderTop: "1px solid var(--divider)" }}
+            >
+              <div className="flex items-center gap-2 text-[13.5px] font-medium">
+                <Sparkles size={15} style={{ color: "var(--brand)" }} />
+                <span>AI 深度章节精读（可选 BYOK，不填也可本地生成）</span>
+              </div>
+              <input
+                value={draft.ai_api_base}
+                onChange={(e) => commit({ ai_api_base: e.target.value })}
+                placeholder="API Base URL（如 https://api.openai.com/v1）"
+                className="w-full h-9 px-3 rounded-xl text-[12.5px] outline-none"
+                style={{
+                  background: "var(--input-bg)",
+                  color: "var(--fg)",
+                }}
+              />
+              <div className="grid grid-cols-2 gap-2">
+                <input
+                  type="password"
+                  value={draft.ai_api_key}
+                  onChange={(e) => commit({ ai_api_key: e.target.value })}
+                  placeholder="API Key"
+                  className="h-9 px-3 rounded-xl text-[12.5px] outline-none"
+                  style={{
+                    background: "var(--input-bg)",
+                    color: "var(--fg)",
+                  }}
+                />
+                <input
+                  value={draft.ai_model}
+                  onChange={(e) => commit({ ai_model: e.target.value })}
+                  placeholder="模型名（如 gpt-4o-mini）"
+                  className="h-9 px-3 rounded-xl text-[12.5px] outline-none"
+                  style={{
+                    background: "var(--input-bg)",
+                    color: "var(--fg)",
+                  }}
+                />
+              </div>
+            </div>
+          </motion.div>
+        </motion.div>
+      )}
+    </AnimatePresence>
+  );
+}
+
+function TogglePill({
+  checked,
+  onChange,
+}: {
+  checked: boolean;
+  onChange: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onChange}
+      className="w-10.5 h-6 rounded-full p-0.5 transition-colors pressable shrink-0"
+      style={{
+        background: checked ? "var(--brand)" : "var(--input-bg)",
+      }}
+    >
+      <div
+        className="w-5 h-5 rounded-full bg-white shadow transition-transform duration-200"
+        style={{
+          transform: checked ? "translateX(18px)" : "translateX(0px)",
+        }}
+      />
+    </button>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/* 4. Real Bilibili Favorite Folder Picker Modal (Liquid Glass)               */
+/* -------------------------------------------------------------------------- */
+export function FavFolderModal({
+  open,
+  aid,
+  onClose,
+  onSaved,
+  onRequireLogin,
+}: {
+  open: boolean;
+  aid: number;
+  onClose: () => void;
+  onSaved: (message: string, hasAny: boolean) => void;
+  onRequireLogin: () => void;
+}) {
+  const [folders, setFolders] = useState<FavFolder[]>([]);
+  const [initialSet, setInitialSet] = useState<Set<number>>(new Set());
+  const [selected, setSelected] = useState<Set<number>>(new Set());
+  const [loading, setLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const onCloseRef = useRef(onClose);
+  const onRequireLoginRef = useRef(onRequireLogin);
+  onCloseRef.current = onClose;
+  onRequireLoginRef.current = onRequireLogin;
+
+  useEffect(() => {
+    if (!open || !aid) return;
+    let alive = true;
+    setLoading(true);
+    setError(null);
+    api
+      .getFavFolders(aid)
+      .then((list) => {
+        if (!alive) return;
+        setFolders(list);
+        const init = new Set(list.filter((f) => f.fav_state).map((f) => f.id));
+        setInitialSet(init);
+        setSelected(new Set(init));
+      })
+      .catch((e) => {
+        if (!alive) return;
+        const msg = String(e);
+        setError(msg);
+        if (msg.includes("登录")) {
+          onCloseRef.current();
+          onRequireLoginRef.current();
+        }
+      })
+      .finally(() => alive && setLoading(false));
+    return () => {
+      alive = false;
+    };
+  }, [open, aid]);
+
+  const toggle = (id: number) => {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const handleConfirm = async () => {
+    if (saving) return;
+    const addIds = Array.from(selected).filter((id) => !initialSet.has(id));
+    const delIds = Array.from(initialSet).filter((id) => !selected.has(id));
+    if (addIds.length === 0 && delIds.length === 0) {
+      onClose();
+      return;
+    }
+    setSaving(true);
+    try {
+      const msg = await api.updateFavFolders(aid, addIds, delIds);
+      onSaved(msg, selected.size > 0);
+      onClose();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <AnimatePresence>
+      {open && (
+        <motion.div
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.16 }}
+          onClick={onClose}
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          style={{
+            background: "rgba(0, 0, 0, 0.52)",
+            backdropFilter: "blur(8px)",
+          }}
+        >
+          <motion.div
+            initial={{ opacity: 0, scale: 0.95 }}
+            animate={{ opacity: 1, scale: 1 }}
+            exit={{ opacity: 0, scale: 0.96 }}
+            transition={{ duration: 0.2, ease: [0.23, 1, 0.32, 1] }}
+            onClick={(e) => e.stopPropagation()}
+            className="lg-modal w-full max-w-sm rounded-[24px] p-5 space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2 text-[15px] font-semibold">
+                <Bookmark size={16} style={{ color: "var(--accent)" }} />
+                <span>添加到收藏夹</span>
+              </div>
+              <button
+                onClick={onClose}
+                className="w-8 h-8 rounded-full flex items-center justify-center pressable hover:bg-[var(--surface-hover)]"
+                style={{ color: "var(--fg-secondary)" }}
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            {loading ? (
+              <div className="py-10 flex items-center justify-center">
+                <Loader2
+                  size={20}
+                  className="animate-spin"
+                  style={{ color: "var(--accent)" }}
+                />
+              </div>
+            ) : error ? (
+              <div
+                className="py-6 text-center text-[12.5px]"
+                style={{ color: "var(--fg-secondary)" }}
+              >
+                {error}
+              </div>
+            ) : (
+              <div className="max-h-64 overflow-y-auto kino-scroll space-y-1.5 pr-1">
+                {folders.map((f) => {
+                  const checked = selected.has(f.id);
+                  return (
+                    <button
+                      key={f.id}
+                      onClick={() => toggle(f.id)}
+                      className="w-full px-3 py-2.5 rounded-xl flex items-center justify-between gap-3 text-left pressable hover:bg-[var(--surface-hover)]"
+                      style={{
+                        background: checked
+                          ? "var(--accent-soft)"
+                          : "transparent",
+                      }}
+                    >
+                      <div className="min-w-0">
+                        <div className="text-[13px] font-medium truncate">
+                          {f.title}
+                        </div>
+                        <div
+                          className="text-[11px] tabular"
+                          style={{ color: "var(--fg-muted)" }}
+                        >
+                          {f.media_count} 个内容
+                        </div>
+                      </div>
+                      <span
+                        className="w-5 h-5 rounded-md flex items-center justify-center shrink-0 transition-colors"
+                        style={{
+                          background: checked
+                            ? "var(--accent)"
+                            : "var(--input-bg)",
+                          color: "#ffffff",
+                        }}
+                      >
+                        {checked && <Check size={13} strokeWidth={2.6} />}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                onClick={onClose}
+                className="h-8.5 px-4 rounded-full text-[12.5px] font-medium pressable hover:bg-[var(--surface-hover)]"
+                style={{ color: "var(--fg-secondary)" }}
+              >
+                取消
+              </button>
+              <button
+                onClick={handleConfirm}
+                disabled={loading || saving}
+                className="h-8.5 px-5 rounded-full text-[12.5px] font-semibold text-white pressable disabled:opacity-50"
+                style={{ background: "var(--accent)" }}
+              >
+                {saving ? "保存中…" : "确定"}
+              </button>
+            </div>
+          </motion.div>
+        </motion.div>
+      )}
+    </AnimatePresence>
+  );
+}

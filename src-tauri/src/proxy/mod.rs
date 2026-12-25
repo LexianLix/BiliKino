@@ -1,0 +1,445 @@
+use axum::{
+    body::Body,
+    extract::{Path, Query, State},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
+    response::Response,
+    routing::get,
+    Router,
+};
+use bytes::Bytes;
+use futures_util::TryStreamExt;
+use serde::Deserialize;
+use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
+use tokio::net::TcpListener;
+use tokio::sync::RwLock;
+
+const DESKTOP_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36";
+const IMG_CACHE_MAX_BYTES: usize = 42 * 1024 * 1024; // 42 MiB bounded LRU cache
+const IMG_CACHE_MAX_SINGLE: usize = 2 * 1024 * 1024; // Skip caching >2 MiB individual images
+
+struct CachedImg {
+    data: Bytes,
+    content_type: HeaderValue,
+}
+
+#[derive(Default)]
+struct ImgCache {
+    map: HashMap<String, CachedImg>,
+    order: VecDeque<String>,
+    total_bytes: usize,
+}
+
+impl ImgCache {
+    fn get(&self, key: &str) -> Option<(Bytes, HeaderValue)> {
+        self.map
+            .get(key)
+            .map(|c| (c.data.clone(), c.content_type.clone()))
+    }
+
+    fn insert(&mut self, key: String, data: Bytes, content_type: HeaderValue) {
+        let len = data.len();
+        if len == 0 || len > IMG_CACHE_MAX_SINGLE {
+            return;
+        }
+        if let Some(old) = self.map.remove(&key) {
+            self.total_bytes = self.total_bytes.saturating_sub(old.data.len());
+        }
+        while self.total_bytes + len > IMG_CACHE_MAX_BYTES {
+            let Some(evict_key) = self.order.pop_front() else {
+                break;
+            };
+            if let Some(removed) = self.map.remove(&evict_key) {
+                self.total_bytes = self.total_bytes.saturating_sub(removed.data.len());
+            }
+        }
+        self.total_bytes += len;
+        self.order.push_back(key.clone());
+        self.map.insert(key, CachedImg { data, content_type });
+    }
+
+    fn clear(&mut self) {
+        self.map.clear();
+        self.order.clear();
+        self.total_bytes = 0;
+    }
+}
+
+#[derive(Clone)]
+pub struct ProxyState {
+    pub http: reqwest::Client,
+    pub mpds: Arc<RwLock<HashMap<String, String>>>,
+    img_cache: Arc<RwLock<ImgCache>>,
+    pub port: u16,
+}
+
+impl ProxyState {
+    pub fn base_url(&self) -> String {
+        format!("http://127.0.0.1:{}", self.port)
+    }
+
+    pub async fn clear_img_cache(&self) -> usize {
+        let mut guard = self.img_cache.write().await;
+        let freed = guard.total_bytes;
+        guard.clear();
+        freed
+    }
+
+    pub fn img_url(&self, raw: &str) -> String {
+        if raw.is_empty() {
+            return String::new();
+        }
+        let mut normalized = if raw.starts_with("//") {
+            format!("https:{}", raw)
+        } else if raw.starts_with("http://") {
+            raw.replacen("http://", "https://", 1)
+        } else {
+            raw.to_string()
+        };
+        if normalized.contains("hdslb.com/") && !normalized.contains('@') && !normalized.contains(".gif") {
+            if normalized.contains("/bfs/face/") {
+                normalized.push_str("@120w_120h_1c.webp");
+            } else {
+                normalized.push_str("@672w_378h_1c.webp");
+            }
+        }
+        format!(
+            "{}/img?url={}",
+            self.base_url(),
+            urlencoding::encode(&normalized)
+        )
+    }
+
+    pub fn portrait_img_url(&self, raw: &str) -> String {
+        if raw.is_empty() {
+            return String::new();
+        }
+        let mut normalized = if raw.starts_with("//") {
+            format!("https:{}", raw)
+        } else if raw.starts_with("http://") {
+            raw.replacen("http://", "https://", 1)
+        } else {
+            raw.to_string()
+        };
+        if normalized.contains("hdslb.com/") && !normalized.contains('@') && !normalized.contains(".gif") {
+            normalized.push_str("@360w_480h_1c.webp");
+        }
+        format!(
+            "{}/img?url={}",
+            self.base_url(),
+            urlencoding::encode(&normalized)
+        )
+    }
+
+    pub fn hls_url(&self, raw: &str) -> String {
+        format!("{}/hls?url={}", self.base_url(), urlencoding::encode(raw))
+    }
+
+    pub fn media_url(&self, raw: &str) -> String {
+        format!(
+            "{}/media?url={}",
+            self.base_url(),
+            urlencoding::encode(raw)
+        )
+    }
+
+    pub async fn register_mpd(&self, id: String, xml: String) -> String {
+        let mut map = self.mpds.write().await;
+        if map.len() > 48 {
+            map.clear();
+        }
+        map.insert(id.clone(), xml);
+        format!("{}/mpd/{}.mpd", self.base_url(), id)
+    }
+}
+
+#[derive(Deserialize)]
+struct UrlQuery {
+    url: String,
+}
+
+fn cors_headers(builder: http::response::Builder) -> http::response::Builder {
+    builder
+        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+        .header(header::ACCESS_CONTROL_ALLOW_METHODS, "GET, HEAD, OPTIONS")
+        .header(header::ACCESS_CONTROL_ALLOW_HEADERS, "Range, Content-Type")
+        .header(
+            header::ACCESS_CONTROL_EXPOSE_HEADERS,
+            "Content-Length, Content-Range, Accept-Ranges",
+        )
+}
+
+async fn proxy_img(
+    State(state): State<ProxyState>,
+    Query(q): Query<UrlQuery>,
+) -> Response {
+    let url = q.url;
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return Response::builder()
+            .status(StatusCode::BAD_REQUEST)
+            .body(Body::empty())
+            .unwrap();
+    }
+
+    // 0ms In-Memory LRU Cache Hit!
+    if let Some((cached_bytes, ct)) = state.img_cache.read().await.get(&url) {
+        return cors_headers(Response::builder())
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, ct)
+            .header(header::CACHE_CONTROL, "public, max-age=86400")
+            .header("X-BiliKino-Cache", "HIT")
+            .body(Body::from(cached_bytes))
+            .unwrap();
+    }
+
+    let res = state
+        .http
+        .get(&url)
+        .header(header::USER_AGENT, DESKTOP_UA)
+        .header(header::REFERER, "https://www.bilibili.com/")
+        .send()
+        .await;
+
+    match res {
+        Ok(upstream) => {
+            let status = StatusCode::from_u16(upstream.status().as_u16())
+                .unwrap_or(StatusCode::OK);
+            let ct = upstream
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .cloned()
+                .unwrap_or_else(|| HeaderValue::from_static("image/jpeg"));
+            if status == StatusCode::OK {
+                if let Ok(bytes) = upstream.bytes().await {
+                    if bytes.len() <= IMG_CACHE_MAX_SINGLE {
+                        state
+                            .img_cache
+                            .write()
+                            .await
+                            .insert(url, bytes.clone(), ct.clone());
+                    }
+                    return cors_headers(Response::builder())
+                        .status(StatusCode::OK)
+                        .header(header::CONTENT_TYPE, ct)
+                        .header(header::CACHE_CONTROL, "public, max-age=86400")
+                        .header("X-BiliKino-Cache", "MISS")
+                        .body(Body::from(bytes))
+                        .unwrap();
+                }
+            }
+            Response::builder()
+                .status(StatusCode::BAD_GATEWAY)
+                .body(Body::empty())
+                .unwrap()
+        }
+        Err(_) => Response::builder()
+            .status(StatusCode::BAD_GATEWAY)
+            .body(Body::empty())
+            .unwrap(),
+    }
+}
+
+async fn proxy_media(
+    State(state): State<ProxyState>,
+    headers: HeaderMap,
+    Query(q): Query<UrlQuery>,
+) -> Response {
+    let url = q.url;
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return Response::builder()
+            .status(StatusCode::BAD_REQUEST)
+            .body(Body::empty())
+            .unwrap();
+    }
+
+    let mut req = state
+        .http
+        .get(&url)
+        .header(header::USER_AGENT, DESKTOP_UA)
+        .header(header::REFERER, "https://www.bilibili.com/")
+        .header(header::ORIGIN, "https://www.bilibili.com");
+
+    if let Some(range) = headers.get(header::RANGE) {
+        req = req.header(header::RANGE, range.clone());
+    }
+
+    match req.send().await {
+        Ok(upstream) => {
+            let status = StatusCode::from_u16(upstream.status().as_u16())
+                .unwrap_or(StatusCode::OK);
+            let mut builder = cors_headers(Response::builder()).status(status);
+            for key in [
+                header::CONTENT_TYPE,
+                header::CONTENT_LENGTH,
+                header::CONTENT_RANGE,
+                header::ACCEPT_RANGES,
+            ] {
+                if let Some(val) = upstream.headers().get(&key) {
+                    builder = builder.header(key, val.clone());
+                }
+            }
+            if upstream.headers().get(header::ACCEPT_RANGES).is_none() {
+                builder = builder.header(header::ACCEPT_RANGES, "bytes");
+            }
+            let stream = upstream.bytes_stream().map_err(std::io::Error::other);
+            builder.body(Body::from_stream(stream)).unwrap()
+        }
+        Err(_) => Response::builder()
+            .status(StatusCode::BAD_GATEWAY)
+            .body(Body::empty())
+            .unwrap(),
+    }
+}
+
+async fn serve_mpd(
+    State(state): State<ProxyState>,
+    Path(name): Path<String>,
+) -> Response {
+    let key = name.trim_end_matches(".mpd");
+    let map = state.mpds.read().await;
+    if let Some(xml) = map.get(key) {
+        cors_headers(Response::builder())
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, "application/dash+xml; charset=utf-8")
+            .header(header::CACHE_CONTROL, "no-store")
+            .body(Body::from(xml.clone()))
+            .unwrap()
+    } else {
+        Response::builder()
+            .status(StatusCode::NOT_FOUND)
+            .body(Body::empty())
+            .unwrap()
+    }
+}
+
+async fn proxy_hls(
+    State(state): State<ProxyState>,
+    Query(q): Query<UrlQuery>,
+) -> Response {
+    let url = q.url;
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return Response::builder()
+            .status(StatusCode::BAD_REQUEST)
+            .body(Body::empty())
+            .unwrap();
+    }
+    let res = state
+        .http
+        .get(&url)
+        .header(header::USER_AGENT, DESKTOP_UA)
+        .header(header::REFERER, "https://live.bilibili.com/")
+        .header(header::ORIGIN, "https://live.bilibili.com")
+        .send()
+        .await;
+
+    let Ok(upstream) = res else {
+        return Response::builder()
+            .status(StatusCode::BAD_GATEWAY)
+            .body(Body::empty())
+            .unwrap();
+    };
+    let Ok(text) = upstream.text().await else {
+        return Response::builder()
+            .status(StatusCode::BAD_GATEWAY)
+            .body(Body::empty())
+            .unwrap();
+    };
+
+    let base_dir = url
+        .split('?')
+        .next()
+        .and_then(|s| s.rsplit_once('/').map(|(d, _)| format!("{}/", d)))
+        .unwrap_or_default();
+    let origin = url
+        .split("://")
+        .nth(1)
+        .and_then(|rest| rest.split('/').next())
+        .map(|host| {
+            let scheme = if url.starts_with("https://") { "https" } else { "http" };
+            format!("{}://{}", scheme, host)
+        })
+        .unwrap_or_default();
+
+    let resolve_abs = |raw: &str| -> String {
+        if raw.starts_with("http://") || raw.starts_with("https://") {
+            raw.to_string()
+        } else if raw.starts_with('/') {
+            format!("{}{}", origin, raw)
+        } else {
+            format!("{}{}", base_dir, raw)
+        }
+    };
+
+    let mut rewritten = String::with_capacity(text.len() * 2);
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            rewritten.push('\n');
+        } else if trimmed.starts_with("#EXT-X-MAP:") {
+            if let Some(start) = trimmed.find("URI=\"") {
+                let after = &trimmed[start + 5..];
+                if let Some(end) = after.find('"') {
+                    let uri = &after[..end];
+                    let abs = resolve_abs(uri);
+                    let proxied = state.media_url(&abs);
+                    rewritten.push_str(&trimmed[..start + 5]);
+                    rewritten.push_str(&proxied);
+                    rewritten.push_str(&after[end..]);
+                    rewritten.push('\n');
+                    continue;
+                }
+            }
+            rewritten.push_str(trimmed);
+            rewritten.push('\n');
+        } else if trimmed.starts_with('#') {
+            rewritten.push_str(trimmed);
+            rewritten.push('\n');
+        } else {
+            let abs = resolve_abs(trimmed);
+            if abs.contains(".m3u8") {
+                rewritten.push_str(&state.hls_url(&abs));
+            } else {
+                rewritten.push_str(&state.media_url(&abs));
+            }
+            rewritten.push('\n');
+        }
+    }
+
+    cors_headers(Response::builder())
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/vnd.apple.mpegurl; charset=utf-8")
+        .header(header::CACHE_CONTROL, "no-store")
+        .body(Body::from(rewritten))
+        .unwrap()
+}
+
+pub async fn start_proxy_server() -> ProxyState {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind local media proxy");
+    let port = listener.local_addr().unwrap().port();
+    let http = reqwest::Client::builder()
+        .pool_max_idle_per_host(16)
+        .build()
+        .expect("reqwest proxy client");
+
+    let state = ProxyState {
+        http,
+        mpds: Arc::new(RwLock::new(HashMap::new())),
+        img_cache: Arc::new(RwLock::new(ImgCache::default())),
+        port,
+    };
+
+    let app = Router::new()
+        .route("/img", get(proxy_img))
+        .route("/media", get(proxy_media))
+        .route("/hls", get(proxy_hls))
+        .route("/mpd/{name}", get(serve_mpd))
+        .with_state(state.clone());
+
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    state
+}
