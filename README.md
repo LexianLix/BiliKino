@@ -13,7 +13,7 @@
 [![Tech](https://img.shields.io/badge/Built%20with-Rust%20%2B%20Tauri%20v2%20%2B%20React%2019-f74c00?style=flat-square&logo=rust)](https://tauri.app/)
 [![License](https://img.shields.io/github/license/LexianLix/BiliKino?style=flat-square&color=34d399)](LICENSE)
 
-[下载安装](#-下载与安装) · [核心亮点](#-核心特性) · [与官方端对比](#-为什么选择-bilikino) · [快捷键一览](#%EF%B8%8F-快捷键一览) · [本地构建](#-本地开发与构建)
+[实机预览](#-实机界面预览) · [下载安装](#-下载与安装) · [核心亮点](#-核心特性) · [与官方端对比](#-为什么选择-bilikino) · [快捷键一览](#%EF%B8%8F-快捷键一览) · [本地构建](#-本地开发与构建)
 
 </div>
 
@@ -25,6 +25,22 @@
 我们厌倦了网页端层层叠叠的广告弹窗与臃肿布局，也不想忍受 Electron 套壳客户端动辄数百 MB 的内存开销——于是用 **Rust 后端引擎 + Tauri v2 + 原生 Windows 11 亚克力/云母透底材质**，重新做了一款真正像现代苹果液态玻璃（Liquid Glass）一样清透、克制、顺手的桌面看片工具。
 
 > 无论你是 **下饭刷推荐、深度追番、听歌助眠、看赛事多屏直播、还是刷长视频学习做笔记**，BiliKino 都力求做到开箱即用、零打扰、丝滑流畅。
+
+---
+
+## 📸 实机界面预览
+
+> 以下均为 **Windows 11 原生亚克力透底 + BiliKino v1.1.0** 实机运行截屏（无后期 P 图）。
+
+### 首页推荐 · 底部悬浮液态玻璃导航岛 & 大 R 角视频墙
+<img src="docs/preview-home.jpg" alt="BiliKino 首页推荐与底部悬浮液态玻璃导航岛" width="100%" />
+
+### 影院播放器 · 高能弹幕热力波 · 离线缓存 · 截 GIF · 同屏图文笔记
+<img src="docs/preview-player.jpg" alt="BiliKino 影院级播放器与全套功能胶囊" width="100%" />
+
+| 左侧悬浮玻璃竖岛 · 直播全分区与多屏同看 | 番剧周更时间表 · 大 R 角光晕头图与底部悬浮岛 |
+| :---: | :---: |
+| <img src="docs/preview-live-left.jpg" alt="BiliKino 左侧悬浮玻璃竖岛与直播全分区" width="100%" /> | <img src="docs/preview-bangumi.jpg" alt="BiliKino 番剧周更时间表与悬浮导航岛" width="100%" /> |
 
 ---
 
