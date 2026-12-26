@@ -442,7 +442,7 @@ struct WbiKeys {
 }
 
 pub struct BiliClient {
-    http: reqwest::Client,
+    pub(crate) http: reqwest::Client,
     raw_http: reqwest::Client,
     pub proxy: ProxyState,
     pub store: Arc<Mutex<StateStore>>,
@@ -508,7 +508,7 @@ impl BiliClient {
         self.store.lock().await.cookie_header()
     }
 
-    async fn get_json(&self, url: &str) -> Result<Value, String> {
+    pub(crate) async fn get_json(&self, url: &str) -> Result<Value, String> {
         let cookie = self.cookie_str().await;
         let mut req = self
             .http
@@ -574,7 +574,7 @@ impl BiliClient {
         Ok((img_key, sub_key))
     }
 
-    async fn get_wbi_json(
+    pub(crate) async fn get_wbi_json(
         &self,
         endpoint: &str,
         params: Vec<(String, String)>,
@@ -1656,7 +1656,7 @@ impl BiliClient {
         })
     }
 
-    fn pick_best_dash_url(entry: &Value, block_pcdn: bool) -> (String, String) {
+    pub(crate) fn pick_best_dash_url(entry: &Value, block_pcdn: bool) -> (String, String) {
         let mut urls: Vec<String> = Vec::new();
         if let Some(u) = entry["baseUrl"].as_str().or_else(|| entry["base_url"].as_str()) {
             if !u.is_empty() {

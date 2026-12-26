@@ -13,6 +13,8 @@ import {
   Trash2,
   Search,
   Layers,
+  BellRing,
+  Bell,
 } from "lucide-react";
 import { toast } from "sonner";
 import {
@@ -88,6 +90,7 @@ export function UpSpaceView({
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [following, setFollowing] = useState(false);
+  const [specialCare, setSpecialCare] = useState(false);
 
   // Personal Center Overview data (only loaded when viewing own profile!)
   const [myHistory, setMyHistory] = useState<LocalHistoryItem[]>([]);
@@ -132,6 +135,10 @@ export function UpSpaceView({
       .getUpCollections(mid)
       .then((list) => setCollections(list))
       .catch(() => setCollections([]));
+    api
+      .getSpecialCareUps()
+      .then((list) => setSpecialCare(list.some((u) => u.mid === mid)))
+      .catch(() => {});
   }, [mid, refreshToken]);
 
   // Load Personal Center rich data (History + All Fav Folders + My Bangumi + Followings + Bookmarks)
@@ -233,8 +240,8 @@ export function UpSpaceView({
 
   return (
     <div className="space-y-6 pb-16">
-      {/* Floating Liquid Glass Personal / UP Space Banner */}
-      <section className="lg-island rounded-[24px] p-5 md:p-6 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+      {/* Floating Liquid Glass Large-R Personal / UP Space Banner */}
+      <section className="lg-island rounded-[28px] p-5 md:p-6 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
         <div className="relative z-10 flex items-center gap-4 min-w-0">
           {displayFace ? (
             <img
@@ -313,18 +320,49 @@ export function UpSpaceView({
         </div>
 
         {!isSelf && (
-          <button
-            onClick={handleToggleFollow}
-            className={`relative z-10 h-9.5 px-5 rounded-full text-[13px] font-semibold flex items-center gap-1.5 pressable shrink-0 ${
-              following ? "lg-surface" : "lg-accent-btn"
-            }`}
-            style={{
-              color: following ? "var(--fg)" : "var(--brand-ink)",
-            }}
-          >
-            {following ? <Check size={14} /> : <UserPlus size={14} />}
-            <span>{following ? "已关注" : "关注 UP 主"}</span>
-          </button>
+          <div className="relative z-10 flex items-center gap-2 shrink-0">
+            <button
+              onClick={async () => {
+                try {
+                  const next = await api.toggleSpecialCareUp(
+                    mid,
+                    displayName,
+                    bundle?.profile.face || "",
+                  );
+                  setSpecialCare(next);
+                  toast.success(
+                    next
+                      ? `已开启「${displayName}」开播与新稿桌面推送雷达`
+                      : `已取消特别关心「${displayName}」`,
+                  );
+                } catch (e) {
+                  toast.error(String(e));
+                }
+              }}
+              title="开播 / 发新稿时弹出 Windows 系统桌面通知"
+              className={`h-9.5 px-4 rounded-full text-[12.5px] font-semibold flex items-center gap-1.5 pressable ${
+                specialCare ? "lg-lens" : "lg-surface"
+              }`}
+              style={{
+                color: specialCare ? "var(--accent-ink)" : "var(--fg-secondary)",
+              }}
+            >
+              {specialCare ? <BellRing size={14} /> : <Bell size={14} />}
+              <span>{specialCare ? "特别关心已开" : "特别关心"}</span>
+            </button>
+            <button
+              onClick={handleToggleFollow}
+              className={`h-9.5 px-5 rounded-full text-[13px] font-semibold flex items-center gap-1.5 pressable ${
+                following ? "lg-surface" : "lg-accent-btn"
+              }`}
+              style={{
+                color: following ? "var(--fg)" : "var(--brand-ink)",
+              }}
+            >
+              {following ? <Check size={14} /> : <UserPlus size={14} />}
+              <span>{following ? "已关注" : "关注 UP 主"}</span>
+            </button>
+          </div>
         )}
       </section>
 

@@ -1,10 +1,31 @@
-import React from "react";
+import React, { lazy, Suspense } from "react";
 import ReactDOM from "react-dom/client";
 import "./styles/liquid-glass.css";
 import App from "./App";
 
+const PopoutStage = lazy(() =>
+  import("./components/PopoutStage").then((m) => ({ default: m.PopoutStage })),
+);
+
+const params = new URLSearchParams(window.location.search);
+const popoutKind = params.get("popout");
+const popoutTarget = params.get("target") || "";
+const popoutTitle = params.get("title") || "";
+const popoutTime = Number(params.get("t") || "0") || 0;
+
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
-    <App />
+    {popoutKind === "video" || popoutKind === "live" ? (
+      <Suspense fallback={<div className="w-screen h-screen bg-black" />}>
+        <PopoutStage
+          kind={popoutKind}
+          target={popoutTarget}
+          title={popoutTitle}
+          initialTime={popoutTime}
+        />
+      </Suspense>
+    ) : (
+      <App />
+    )}
   </React.StrictMode>,
 );

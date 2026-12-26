@@ -65,7 +65,13 @@ import {
   Smile,
   Layers,
   Utensils,
+  ExternalLink,
+  HardDrive,
+  Scissors,
+  NotebookPen,
+  BellRing,
 } from "lucide-react";
+import { listen } from "@tauri-apps/api/event";
 import {
   api,
   probeCodecSupport,
@@ -75,7 +81,10 @@ import {
   type BiliAiSummary,
   type CommentItem,
   type DanmakuItem,
+  type OfflineCacheProgressEvent,
+  type OfflinePlayBundle,
   type PlayInfo,
+  type SeriesSkipRule,
   type SponsorSegment,
   type SubtitleCue,
   type UserPreferences,
@@ -98,6 +107,12 @@ import {
 import { formatCount, formatDuration, formatRelativeTime } from "../lib/format";
 import { DanmakuCanvas } from "./DanmakuCanvas";
 import { FavFolderModal } from "./Modals";
+import {
+  ClipGifStudioBar,
+  PictureAndEqPanel,
+  SkipRulePopover,
+} from "./PlayerStudioModals";
+import { VideoNotesPanel } from "./VideoNotesPanel";
 
 const appWindow = getCurrentWindow();
 
@@ -111,6 +126,7 @@ interface CinemaPlayerProps {
   video: VideoCard;
   selfMid?: number;
   bangumiSeason?: BangumiDetail | null;
+  offlineBundle?: OfflinePlayBundle | null;
   playlist?: PlaylistContext | null;
   onSelectPlaylistIndex?: (index: number) => void;
   minimized?: boolean;
@@ -198,7 +214,7 @@ function renderCommentWithEmotes(
   });
 }
 
-type InspectorTab = "episodes" | "related" | "danmaku" | "transcript";
+type InspectorTab = "episodes" | "related" | "danmaku" | "transcript" | "notes";
 type ActivePopover = "danmaku" | "speed" | "quality" | "studio" | null;
 type AspectMode = "contain" | "cover" | "4:3";
 
@@ -229,6 +245,7 @@ export function CinemaPlayer({
   video,
   selfMid,
   bangumiSeason,
+  offlineBundle = null,
   playlist,
   onSelectPlaylistIndex,
   minimized = false,
@@ -245,7 +262,13 @@ export function CinemaPlayer({
   onRequireLogin,
 }: CinemaPlayerProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const offlineAudioRef = useRef<HTMLAudioElement | null>(null);
   const ambientCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [clipStudioOpen, setClipStudioOpen] = useState(false);
+  const [skipPopoverOpen, setSkipPopoverOpen] = useState(false);
+  const [activeSkipRule, setActiveSkipRule] = useState<SeriesSkipRule | null>(null);
+  const [noteCaptureTick, setNoteCaptureTick] = useState(0);
+  const [cachingOffline, setCachingOffline] = useState<OfflineCacheProgressEvent | null>(null);
   const dashRef = useRef<DashJsTypes.MediaPlayerClass | null>(null);
   const dspRef = useRef<CinemaAudioDsp | null>(null);
   const hideTimerRef = useRef<number | null>(null);
@@ -702,13 +725,75 @@ export function CinemaPlayer({
     [bangumiSeason, detail, video, activeBvid, subtitles, flashOsd],
   );
 
-  // Sync WebAudio DSP
+  // Sync WebAudio DSP + 5-Band Parametric EQ
   useEffect(() => {
     const el = videoRef.current;
     if (!el) return;
-    if (!dspRef.current) dspRef.current = new CinemaAudioDsp();
-    dspRef.current.attach(el, prefs.audio_profile);
-  }, [prefs.audio_profile, playInfo?.mpd_url, playInfo?.mp4_url]);
+    const eq = prefs.eq_gains?.length === 5 ? prefs.eq_gains : ([0, 0, 0, 0, 0] as [number, number, number, number, number]);
+    const hasEq = eq.some((g) => Math.abs(g) > 0.05);
+    const boost = prefs.volume_boost || 1.0;
+    if (!dspRef.current && (boost > 1.01 || prefs.audio_profile !== "normal" || hasEq)) {
+      dspRef.current = new CinemaAudioDsp();
+    }
+    if (dspRef.current) {
+      dspRef.current.attach(el, prefs.audio_profile || "normal", boost, eq);
+    }
+  }, [prefs.audio_profile, prefs.volume_boost, prefs.eq_gains, playInfo?.mpd_url, playInfo?.mp4_url]);
+
+  // Listen for live Offline Cache progress events for current video
+  useEffect(() => {
+    let unlisten: (() => void) | null = null;
+    listen<OfflineCacheProgressEvent>("offline-cache-progress", (e) => {
+      if (e.payload.bvid !== video.bvid) return;
+      if (e.payload.status === "done" || e.payload.status === "error") {
+        setCachingOffline(null);
+      } else {
+        setCachingOffline(e.payload);
+      }
+    })
+      .then((fn) => {
+        unlisten = fn;
+      })
+      .catch(() => {});
+    return () => {
+      unlisten?.();
+    };
+  }, [video.bvid]);
+
+  // Sync dual-track offline audio when playing an unmuxed offline cache
+  useEffect(() => {
+    const v = videoRef.current;
+    const a = offlineAudioRef.current;
+    if (!offlineBundle || !offlineBundle.audio_url || !v || !a) return;
+    const onPlay = () => {
+      a.currentTime = v.currentTime;
+      a.playbackRate = v.playbackRate;
+      a.play().catch(() => {});
+    };
+    const onPause = () => a.pause();
+    const onSeeked = () => {
+      a.currentTime = v.currentTime;
+    };
+    const onRate = () => {
+      a.playbackRate = v.playbackRate;
+    };
+    const onVol = () => {
+      a.volume = v.volume;
+      a.muted = v.muted;
+    };
+    v.addEventListener("play", onPlay);
+    v.addEventListener("pause", onPause);
+    v.addEventListener("seeked", onSeeked);
+    v.addEventListener("ratechange", onRate);
+    v.addEventListener("volumechange", onVol);
+    return () => {
+      v.removeEventListener("play", onPlay);
+      v.removeEventListener("pause", onPause);
+      v.removeEventListener("seeked", onSeeked);
+      v.removeEventListener("ratechange", onRate);
+      v.removeEventListener("volumechange", onVol);
+    };
+  }, [offlineBundle]);
 
   useEffect(() => {
     return () => {
@@ -750,6 +835,28 @@ export function CinemaPlayer({
     setAiChapters([]);
     setVideoshot(null);
     setAbLoop({ a: null, b: null });
+
+    if (offlineBundle) {
+      setDetail(null);
+      setActiveCid(offlineBundle.item.cid || 1);
+      setDuration(offlineBundle.item.duration);
+      setDanmaku(offlineBundle.danmaku || []);
+      setSubtitles(offlineBundle.subtitles || []);
+      setPlayInfo({
+        bvid: offlineBundle.item.bvid,
+        cid: offlineBundle.item.cid,
+        current_qn: offlineBundle.item.qn || 80,
+        codec: offlineBundle.item.muxed_mp4 ? "离线 MP4" : "离线双轨",
+        cdn_host: "本地离线片库",
+        mpd_url: null,
+        mp4_url: offlineBundle.video_url,
+        audio_url: offlineBundle.audio_url || null,
+        qualities: [{ qn: offlineBundle.item.qn || 80, label: "离线原画" }],
+        duration_sec: offlineBundle.item.duration,
+      });
+      setLoadingStream(false);
+      return;
+    }
 
     if (bangumiSeason && currentBgEp) {
       setDetail(null);
@@ -847,7 +954,7 @@ export function CinemaPlayer({
 
   // Load stream (PGC or UGC) + danmaku + subtitles + videoshot
   useEffect(() => {
-    if (!activeCid) return;
+    if (offlineBundle || !activeCid) return;
     let alive = true;
     setLoadingStream(true);
     setStreamError(null);
@@ -1103,17 +1210,68 @@ export function CinemaPlayer({
     el.loop = singleLoop;
   }, [volume, muted, speed, tempBoost, singleLoop]);
 
-  // Sync WebAudio 100%..300% Loudness Booster
+  // Per-Series OP/ED Skip Rule Loader + Shortcut `N` for quick note capture
+  const activeTitle =
+    bangumiSeason && currentBgEp
+      ? `${bangumiSeason.title} ${currentBgEp.title}`
+      : detail?.title || video.title;
+  const seriesKey = bangumiSeason
+    ? `ss_${bangumiSeason.season_id}`
+    : detail?.ugc_season
+      ? `col_${detail.ugc_season.title}`
+      : detail?.owner_mid
+        ? `up_${detail.owner_mid}`
+        : `bv_${activeBvid}`;
+  const seriesTitle = bangumiSeason
+    ? bangumiSeason.title
+    : detail?.ugc_season
+      ? detail.ugc_season.title
+      : detail?.owner_name
+        ? `${detail.owner_name} 的视频`
+        : video.title;
+
+  useEffect(() => {
+    let alive = true;
+    api
+      .getSkipRules()
+      .then((rules) => {
+        if (!alive) return;
+        const found = rules.find((r) => r.key === seriesKey) || null;
+        setActiveSkipRule(found);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [seriesKey]);
+
+  useEffect(() => {
+    const onNoteKey = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.key.toLowerCase() === "n") {
+        e.preventDefault();
+        setInspectorTab("notes");
+        setNoteCaptureTick((t) => t + 1);
+      }
+    };
+    window.addEventListener("keydown", onNoteKey);
+    return () => window.removeEventListener("keydown", onNoteKey);
+  }, []);
+
+  // Sync WebAudio 100%..300% Loudness Booster + 5-Band EQ
   useEffect(() => {
     const boost = prefs.volume_boost || 1.0;
+    const eq = prefs.eq_gains?.length === 5 ? prefs.eq_gains : ([0, 0, 0, 0, 0] as [number, number, number, number, number]);
+    const hasEq = eq.some((g) => Math.abs(g) > 0.05);
     const el = videoRef.current;
-    if (!dspRef.current && (boost > 1.01 || prefs.audio_profile !== "normal")) {
+    if (!dspRef.current && (boost > 1.01 || prefs.audio_profile !== "normal" || hasEq)) {
       dspRef.current = new CinemaAudioDsp();
     }
     if (dspRef.current && el) {
-      dspRef.current.attach(el, prefs.audio_profile || "normal", boost);
+      dspRef.current.attach(el, prefs.audio_profile || "normal", boost, eq);
     }
-  }, [prefs.volume_boost, prefs.audio_profile]);
+  }, [prefs.volume_boost, prefs.audio_profile, prefs.eq_gains]);
 
   // Real-time Ambient Glow (流光溢彩) 4fps low-cost video color sampler
   useEffect(() => {
@@ -1626,17 +1784,19 @@ export function CinemaPlayer({
       return;
     }
 
-    // Auto-skip Intro (OP)
+    // Auto-skip Intro (OP) — per-series rule takes precedence over global default!
+    const effIntro = activeSkipRule?.skip_intro_sec || prefs.skip_intro_sec;
+    const effOutro = activeSkipRule?.skip_outro_sec || prefs.skip_outro_sec;
     if (
-      prefs.skip_intro_sec > 0 &&
+      effIntro > 0 &&
       !introSkippedRef.current &&
       t >= 0.4 &&
-      t < Math.min(5, prefs.skip_intro_sec - 2) &&
-      duration > prefs.skip_intro_sec + 20
+      t < Math.min(5, effIntro - 2) &&
+      duration > effIntro + 20
     ) {
       introSkippedRef.current = true;
-      el.currentTime = prefs.skip_intro_sec;
-      toast(`已自动跳过 ${prefs.skip_intro_sec}s 片头`, {
+      el.currentTime = effIntro;
+      toast(`已自动跳过 ${effIntro}s 片头`, {
         action: {
           label: "从头看",
           onClick: () => {
@@ -1649,15 +1809,15 @@ export function CinemaPlayer({
 
     // Auto-skip Outro (ED) -> advance to next episode
     if (
-      prefs.skip_outro_sec > 0 &&
+      effOutro > 0 &&
       !outroSkippedRef.current &&
       !singleLoop &&
-      duration > prefs.skip_outro_sec + 45 &&
-      duration - t <= prefs.skip_outro_sec
+      duration > effOutro + 45 &&
+      duration - t <= effOutro
     ) {
       outroSkippedRef.current = true;
       if (playNextEpisode()) {
-        toast.info(`已跳过 ${prefs.skip_outro_sec}s 片尾并连播下一集`);
+        toast.info(`已跳过 ${effOutro}s 片尾并连播下一集`);
         return;
       }
     }
@@ -2468,8 +2628,13 @@ export function CinemaPlayer({
           animate={{ opacity: 1, scale: 1, y: 0 }}
           exit={{ opacity: 0, scale: 0.96, y: 4 }}
           transition={{ duration: 0.15 }}
-          className="lg-cinema-drawer origin-bottom-right absolute right-6 bottom-[calc(100%+10px)] w-76 rounded-[18px] p-4 space-y-3 text-[12px] z-50"
+          className="lg-cinema-drawer origin-bottom-right absolute right-6 bottom-[calc(100%+10px)] w-[336px] max-h-[72vh] overflow-y-auto kino-scroll rounded-[24px] p-4 space-y-3.5 text-[12px] z-50"
         >
+          <PictureAndEqPanel
+            prefs={prefs}
+            onUpdatePrefs={onUpdatePrefs}
+          />
+          <div className="h-px bg-white/12" />
           <div className="space-y-1.5">
             <div className="flex items-center justify-between text-[11px] text-white/60">
               <span>响度增益（突破 100% 音量）</span>
@@ -2882,9 +3047,39 @@ export function CinemaPlayer({
       className={
         isImmersive
           ? `fixed inset-0 z-50 bg-black overflow-hidden select-none ${hideCursor ? "cursor-none" : ""}`
-          : "relative aspect-video w-full rounded-[14px] overflow-hidden bg-black select-none"
+          : "relative aspect-video w-full rounded-[24px] overflow-hidden bg-black select-none"
       }
     >
+      {/* Dynamic Real-Time GPU Sharpening SVG Filter */}
+      {(prefs.video_sharpen ?? 0) > 0.02 && (() => {
+        const s = Math.max(0, Math.min(1, prefs.video_sharpen ?? 0)) * 0.9;
+        const center = (1 + 4 * s).toFixed(3);
+        const edge = (-s).toFixed(3);
+        return (
+          <svg className="absolute w-0 h-0 pointer-events-none" aria-hidden="true">
+            <defs>
+              <filter id="kino-sharpen">
+                <feConvolveMatrix
+                  order="3"
+                  preserveAlpha="true"
+                  kernelMatrix={`0 ${edge} 0 ${edge} ${center} ${edge} 0 ${edge} 0`}
+                />
+              </filter>
+            </defs>
+          </svg>
+        );
+      })()}
+
+      {offlineBundle?.audio_url && (
+        <audio ref={offlineAudioRef} src={offlineBundle.audio_url} className="hidden" />
+      )}
+
+      {offlineBundle && (
+        <span className="absolute top-3 right-3 z-25 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-emerald-500/80 text-white backdrop-blur-md pointer-events-none">
+          ● 离线片库播放中
+        </span>
+      )}
+
       <video
         ref={videoRef}
         crossOrigin="anonymous"
@@ -2910,6 +3105,17 @@ export function CinemaPlayer({
         }}
         style={{
           transform: `${mirrorX ? "scaleX(-1) " : ""}${rotateDeg ? `rotate(${rotateDeg}deg)` : ""}`.trim() || undefined,
+          filter: (() => {
+            const parts: string[] = [];
+            if ((prefs.video_sharpen ?? 0) > 0.02) parts.push("url(#kino-sharpen)");
+            if (Math.abs((prefs.video_brightness ?? 1) - 1) > 0.01)
+              parts.push(`brightness(${prefs.video_brightness})`);
+            if (Math.abs((prefs.video_contrast ?? 1) - 1) > 0.01)
+              parts.push(`contrast(${prefs.video_contrast})`);
+            if (Math.abs((prefs.video_saturate ?? 1) - 1) > 0.01)
+              parts.push(`saturate(${prefs.video_saturate})`);
+            return parts.length > 0 ? parts.join(" ") : undefined;
+          })(),
         }}
         className={`w-full h-full bg-black transition-transform duration-200 ${aspectClass} ${videoFilterClass} ${
           hideCursor ? "cursor-none" : "cursor-pointer"
@@ -3604,7 +3810,7 @@ export function CinemaPlayer({
                 className={
                   minimized
                     ? "w-full bg-black"
-                    : "rounded-[16px] overflow-hidden bg-black shadow-xl relative z-10"
+                    : "rounded-[24px] overflow-hidden bg-black shadow-2xl relative z-10"
                 }
               >
                 {videoStage}
@@ -3942,6 +4148,152 @@ export function CinemaPlayer({
                     </button>
                   )}
 
+                  {/* Pop-out Real Independent Frameless Liquid Glass OS Window */}
+                  {!offlineBundle && (
+                    <button
+                      onClick={async () => {
+                        try {
+                          await api.openPopoutWindow(
+                            "video",
+                            activeBvid,
+                            activeTitle,
+                            currentTime,
+                          );
+                          videoRef.current?.pause();
+                          toast.success("已拆出独立置顶液态玻璃小窗");
+                        } catch (e) {
+                          toast.error(String(e));
+                        }
+                      }}
+                      title="拆出为独立系统级置顶液态玻璃小窗，可自由多开"
+                      className="h-8.5 px-3 rounded-full flex items-center gap-1.5 pressable"
+                      style={{
+                        background: "var(--surface)",
+                        color: "var(--fg-secondary)",
+                      }}
+                    >
+                      <ExternalLink size={13.5} style={{ color: "var(--brand)" }} />
+                      <span>独立小窗</span>
+                    </button>
+                  )}
+
+                  {/* True Offline Cache (Video + Audio Lossless MP4 + Danmaku + Subtitles) */}
+                  {!offlineBundle && (
+                    <button
+                      disabled={Boolean(cachingOffline)}
+                      onClick={async () => {
+                        try {
+                          toast.info("开始离线缓存（画质 + 弹幕 + 字幕）…");
+                          const res = await api.cacheVideoOffline({
+                            bvid: activeBvid,
+                            cid: activeCid,
+                            title: activeTitle,
+                            owner: detail?.owner_name || video.owner_name,
+                            coverUrl: detail?.cover || video.cover,
+                            duration: Math.round(duration || video.duration || 0),
+                            qn: requestedQn || 80,
+                          });
+                          toast.success(
+                            res.item.muxed_mp4
+                              ? "离线无损 MP4 缓存完成！可在「片库 → 离线缓存」断网播放"
+                              : "离线缓存完成（双轨模式）！可在「片库 → 离线缓存」断网播放",
+                          );
+                        } catch (e) {
+                          toast.error(String(e));
+                        }
+                      }}
+                      title="打包高清音视频 + 弹幕 + 字幕到本地片库，断网也能播"
+                      className="h-8.5 px-3 rounded-full flex items-center gap-1.5 pressable disabled:opacity-70"
+                      style={{
+                        background: cachingOffline
+                          ? "var(--brand-soft)"
+                          : "var(--surface)",
+                        color: cachingOffline
+                          ? "var(--brand-ink)"
+                          : "var(--fg-secondary)",
+                      }}
+                    >
+                      <HardDrive size={13.5} />
+                      <span>
+                        {cachingOffline
+                          ? `缓存 ${cachingOffline.pct}%`
+                          : "离线缓存"}
+                      </span>
+                    </button>
+                  )}
+
+                  {/* Per-Series OP/ED Skip Popover */}
+                  <div className="relative">
+                    <button
+                      onClick={() => setSkipPopoverOpen((o) => !o)}
+                      title="为当前番剧/合集记忆自动跳过片头片尾"
+                      className={`h-8.5 px-3 rounded-full flex items-center gap-1.5 pressable ${
+                        activeSkipRule ? "lg-accent-btn" : ""
+                      }`}
+                      style={{
+                        background: activeSkipRule ? undefined : "var(--surface)",
+                        color: activeSkipRule
+                          ? "var(--brand-ink)"
+                          : "var(--fg-secondary)",
+                      }}
+                    >
+                      <FastForward size={13.5} />
+                      <span>
+                        {activeSkipRule
+                          ? `OP ${activeSkipRule.skip_intro_sec}s`
+                          : "跳片头尾"}
+                      </span>
+                    </button>
+                    {skipPopoverOpen && (
+                      <div className="lg-cinema-drawer absolute right-0 top-[calc(100%+8px)] w-80 rounded-[24px] p-4 z-50">
+                        <SkipRulePopover
+                          seriesKey={seriesKey}
+                          seriesTitle={seriesTitle}
+                          currentTime={currentTime}
+                          duration={duration}
+                          rule={activeSkipRule}
+                          onSaved={(r) => setActiveSkipRule(r)}
+                          onClose={() => setSkipPopoverOpen(false)}
+                        />
+                      </div>
+                    )}
+                  </div>
+
+                  {/* A-B Clip & GIF Maker Toggle */}
+                  <button
+                    onClick={() => setClipStudioOpen((o) => !o)}
+                    title="框选名场面一键导出动图 GIF 或视频片段（自动复制发群）"
+                    className={`h-8.5 px-3 rounded-full flex items-center gap-1.5 pressable ${
+                      clipStudioOpen ? "lg-accent-btn" : ""
+                    }`}
+                    style={{
+                      background: clipStudioOpen ? undefined : "var(--surface)",
+                      color: clipStudioOpen
+                        ? "var(--brand-ink)"
+                        : "var(--fg-secondary)",
+                    }}
+                  >
+                    <Scissors size={13.5} />
+                    <span>截GIF/片段</span>
+                  </button>
+
+                  {/* Quick Timestamped Note Capture (N) */}
+                  <button
+                    onClick={() => {
+                      setInspectorTab("notes");
+                      setNoteCaptureTick((t) => t + 1);
+                    }}
+                    title="截当前画面并记录时间戳图文笔记 (快捷键 N)"
+                    className="h-8.5 px-3 rounded-full flex items-center gap-1.5 pressable"
+                    style={{
+                      background: "var(--surface)",
+                      color: "var(--fg-secondary)",
+                    }}
+                  >
+                    <NotebookPen size={13.5} style={{ color: "var(--brand)" }} />
+                    <span>记笔记</span>
+                  </button>
+
                   <button
                     onClick={() => handleDownload("mp4")}
                     disabled={downloading !== null}
@@ -4029,7 +4381,7 @@ export function CinemaPlayer({
                       <span>导出</span>
                     </button>
                     {exportMenuOpen && (
-                      <div className="lg-popover absolute right-0 top-[calc(100%+6px)] w-44 p-1.5 rounded-[16px] space-y-0.5 text-[12px] z-40">
+                      <div className="lg-popover absolute right-0 top-[calc(100%+6px)] w-48 p-1.5 rounded-[20px] space-y-0.5 text-[12px] z-40">
                         <button
                           onClick={async () => {
                             setExportMenuOpen(false);
@@ -4136,9 +4488,20 @@ export function CinemaPlayer({
                 </div>
               </div>
 
+              {/* A-B Clip & Animated GIF Maker Studio Drawer */}
+              {clipStudioOpen && (
+                <ClipGifStudioBar
+                  videoRef={videoRef}
+                  title={activeTitle}
+                  currentTime={currentTime}
+                  duration={duration}
+                  onClose={() => setClipStudioOpen(false)}
+                />
+              )}
+
               {/* Zero-Config Free Official Bilibili AI Summary Card (省流总结 + 章节空降!) */}
               {biliAiSummary && (
-                <div className="lg-surface rounded-[16px] p-3.5 space-y-2.5">
+                <div className="lg-surface rounded-[22px] p-3.5 space-y-2.5">
                   <button
                     type="button"
                     onClick={() => setAiCardOpen((o) => !o)}
@@ -4619,7 +4982,7 @@ export function CinemaPlayer({
           <aside className={minimized ? "hidden" : "space-y-4 lg:sticky lg:top-[16px]"}>
             {/* UP Author or Bangumi Info Card (Clear Liquid Glass) */}
             {detail && !bangumiSeason && (
-              <div className="lg-surface p-3.5 rounded-[16px] flex items-center justify-between gap-2.5">
+              <div className="lg-surface p-3.5 rounded-[22px] flex items-center justify-between gap-2.5">
                 <button
                   onClick={() => {
                     onClose();
@@ -4646,18 +5009,43 @@ export function CinemaPlayer({
                     </div>
                   </div>
                 </button>
-                <button
-                  onClick={handleFollowUp}
-                  className={`h-8 px-3.5 rounded-full text-[12px] font-semibold flex items-center gap-1 pressable shrink-0 ${
-                    followed ? "lg-surface" : "lg-accent-btn"
-                  }`}
-                  style={{
-                    color: followed ? "var(--fg)" : "var(--brand-ink)",
-                  }}
-                >
-                  {followed ? <Check size={12} /> : <UserPlus size={12} />}
-                  {followed ? "已关注" : "关注"}
-                </button>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    onClick={async () => {
+                      try {
+                        const next = await api.toggleSpecialCareUp(
+                          detail.owner_mid,
+                          detail.owner_name,
+                          detail.owner_face || "",
+                        );
+                        toast.success(
+                          next
+                            ? `已开启「${detail.owner_name}」开播与新稿桌面推送`
+                            : `已取消特别关心「${detail.owner_name}」`,
+                        );
+                      } catch (e) {
+                        toast.error(String(e));
+                      }
+                    }}
+                    title="特别关心（开播/新视频弹桌面通知）"
+                    className="lg-surface w-8 h-8 rounded-full flex items-center justify-center pressable"
+                    style={{ color: "var(--accent-ink)" }}
+                  >
+                    <BellRing size={13} />
+                  </button>
+                  <button
+                    onClick={handleFollowUp}
+                    className={`h-8 px-3.5 rounded-full text-[12px] font-semibold flex items-center gap-1 pressable ${
+                      followed ? "lg-surface" : "lg-accent-btn"
+                    }`}
+                    style={{
+                      color: followed ? "var(--fg)" : "var(--brand-ink)",
+                    }}
+                  >
+                    {followed ? <Check size={12} /> : <UserPlus size={12} />}
+                    {followed ? "已关注" : "关注"}
+                  </button>
+                </div>
               </div>
             )}
 
@@ -4709,18 +5097,20 @@ export function CinemaPlayer({
                             : `分P (${detail?.pages.length ?? 0})`,
                     ],
                     ["related", "推荐"],
-                    ["danmaku", `弹幕 (${danmaku.length})`],
+                    ["danmaku", "弹幕"],
                     ["transcript", "台本"],
+                    ["notes", "笔记"],
                   ]
                 : [
-                    ["episodes", "相关推荐"],
-                    ["danmaku", `弹幕 (${danmaku.length})`],
-                    ["transcript", "台本 · 章节"],
+                    ["episodes", "推荐"],
+                    ["danmaku", "弹幕"],
+                    ["transcript", "台本"],
+                    ["notes", "图文笔记"],
                   ];
               return (
                 <div
-                  className={`lg-capsule p-1 rounded-full grid gap-0.5 text-[11.5px] ${
-                    tabs.length === 4 ? "grid-cols-4" : "grid-cols-3"
+                  className={`lg-capsule p-1 rounded-full grid gap-0.5 text-[11px] ${
+                    tabs.length === 5 ? "grid-cols-5" : "grid-cols-4"
                   }`}
                 >
                   {tabs.map(([id, label]) => {
@@ -5276,6 +5666,23 @@ export function CinemaPlayer({
                     </div>
                   )}
                 </div>
+              )}
+
+              {inspectorTab === "notes" && (
+                <VideoNotesPanel
+                  bvid={activeBvid}
+                  cid={activeCid}
+                  title={activeTitle}
+                  owner={detail?.owner_name || video.owner_name}
+                  videoRef={videoRef}
+                  captureTrigger={noteCaptureTick}
+                  onJumpTo={(sec) => {
+                    if (videoRef.current) {
+                      videoRef.current.currentTime = sec;
+                      setCurrentTime(sec);
+                    }
+                  }}
+                />
               )}
             </div>
           </aside>

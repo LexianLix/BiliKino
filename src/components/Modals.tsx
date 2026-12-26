@@ -19,12 +19,21 @@ import {
   Subtitles,
   Ban,
   AppWindow,
+  PanelBottom,
+  PanelLeft,
+  BellRing,
+  Download,
+  ExternalLink,
+  Trash2,
 } from "lucide-react";
+import { toast } from "sonner";
 import {
   api,
   type AudioProfile,
   type FavFolder,
   type QrSession,
+  type SpecialCareUp,
+  type UpdateCheckResult,
   type UserPreferences,
   type UserProfile,
 } from "../lib/api";
@@ -188,9 +197,21 @@ export function SettingsModal({
   onSave: (next: UserPreferences) => void;
 }) {
   const [draft, setDraft] = useState(prefs);
+  const [careUps, setCareUps] = useState<SpecialCareUp[]>([]);
+  const [pollingCare, setPollingCare] = useState(false);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(
+    null,
+  );
 
   useEffect(() => {
-    if (open) setDraft(prefs);
+    if (open) {
+      setDraft(prefs);
+      api
+        .getSpecialCareUps()
+        .then(setCareUps)
+        .catch(() => {});
+    }
   }, [open, prefs]);
 
   const commit = (patch: Partial<UserPreferences>) => {
@@ -220,7 +241,7 @@ export function SettingsModal({
             exit={{ opacity: 0, scale: 0.96 }}
             transition={{ duration: 0.2, ease: [0.23, 1, 0.32, 1] }}
             onClick={(e) => e.stopPropagation()}
-            className="lg-modal w-full max-w-[460px] max-h-[85vh] overflow-y-auto kino-scroll rounded-[24px] p-6 space-y-4"
+            className="lg-modal w-full max-w-[492px] max-h-[85vh] overflow-y-auto kino-scroll rounded-[28px] p-6 space-y-4"
           >
             <div className="flex items-center justify-between">
               <h2 className="text-[16px] font-semibold tracking-[-0.02em]">
@@ -233,6 +254,78 @@ export function SettingsModal({
               >
                 <X size={16} />
               </button>
+            </div>
+
+            {/* Floating Navigation Dock Layout (Bottom Suspended Island vs Left Glass Pillar) */}
+            <div
+              className="space-y-3 pt-3.5"
+              style={{ borderTop: "1px solid var(--divider)" }}
+            >
+              <div className="flex items-center justify-between">
+                <div>
+                  <div className="text-[13.5px] font-medium">
+                    悬浮液态玻璃导航岛
+                  </div>
+                  <div
+                    className="text-[11.5px]"
+                    style={{ color: "var(--fg-muted)" }}
+                  >
+                    自由选择底部悬浮岛或左侧悬浮竖岛
+                  </div>
+                </div>
+                <div
+                  className="p-1 rounded-full flex items-center gap-1 text-[11.5px]"
+                  style={{ background: "var(--input-bg)" }}
+                >
+                  <button
+                    onClick={() => commit({ nav_dock_position: "bottom" })}
+                    className="h-7 px-2.5 rounded-full font-medium flex items-center gap-1 pressable"
+                    style={{
+                      background:
+                        (draft.nav_dock_position || "bottom") === "bottom"
+                          ? "var(--surface)"
+                          : "transparent",
+                      color:
+                        (draft.nav_dock_position || "bottom") === "bottom"
+                          ? "var(--brand)"
+                          : "var(--fg-secondary)",
+                    }}
+                  >
+                    <PanelBottom size={12} /> 底部悬浮
+                  </button>
+                  <button
+                    onClick={() => commit({ nav_dock_position: "left" })}
+                    className="h-7 px-2.5 rounded-full font-medium flex items-center gap-1 pressable"
+                    style={{
+                      background:
+                        draft.nav_dock_position === "left"
+                          ? "var(--surface)"
+                          : "transparent",
+                      color:
+                        draft.nav_dock_position === "left"
+                          ? "var(--brand)"
+                          : "var(--fg-secondary)",
+                    }}
+                  >
+                    <PanelLeft size={12} /> 左侧竖岛
+                  </button>
+                </div>
+              </div>
+              {(draft.nav_dock_position || "bottom") === "bottom" && (
+                <div className="flex items-center justify-between text-[12.5px]">
+                  <span style={{ color: "var(--fg-secondary)" }}>
+                    向下浏览时自动收拢到底边（上滑或鼠标贴底弹性浮出）
+                  </span>
+                  <TogglePill
+                    checked={draft.nav_dock_autohide !== false}
+                    onChange={() =>
+                      commit({
+                        nav_dock_autohide: !(draft.nav_dock_autohide !== false),
+                      })
+                    }
+                  />
+                </div>
+              )}
             </div>
 
             {/* Appearance */}
@@ -707,6 +800,46 @@ export function SettingsModal({
                   color: "var(--fg)",
                 }}
               />
+              <div className="flex items-center justify-between text-[12.5px]">
+                <span style={{ color: "var(--fg-secondary)" }}>
+                  过滤低于此播放量的推荐水视频
+                </span>
+                <div className="flex items-center gap-1 text-[11px]">
+                  {[0, 5000, 10000, 50000].map((v) => (
+                    <button
+                      key={v}
+                      type="button"
+                      onClick={() => commit({ min_rcmd_views: v })}
+                      className="h-6.5 px-2 rounded-full font-medium pressable"
+                      style={{
+                        background:
+                          (draft.min_rcmd_views || 0) === v
+                            ? "var(--brand-soft)"
+                            : "var(--input-bg)",
+                        color:
+                          (draft.min_rcmd_views || 0) === v
+                            ? "var(--brand-ink)"
+                            : "var(--fg-secondary)",
+                      }}
+                    >
+                      {v === 0 ? "不限" : `${v / 10000 >= 1 ? `${v / 10000}万` : `${v / 1000}千`}`}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="flex items-center justify-between text-[12.5px]">
+                <span style={{ color: "var(--fg-secondary)" }}>
+                  自动隐藏动态流中的互动抽奖 / 带货广告
+                </span>
+                <TogglePill
+                  checked={draft.hide_dynamic_ads !== false}
+                  onChange={() =>
+                    commit({
+                      hide_dynamic_ads: !(draft.hide_dynamic_ads !== false),
+                    })
+                  }
+                />
+              </div>
               {draft.blocked_ups.length > 0 && (
                 <div className="flex flex-wrap gap-1.5 pt-0.5">
                   {draft.blocked_ups.map((u) => (
@@ -854,6 +987,207 @@ export function SettingsModal({
                   </button>
                 ))}
               </div>
+            </div>
+
+            {/* Special Care UP Radar Management */}
+            <div
+              className="space-y-2.5 pt-3.5"
+              style={{ borderTop: "1px solid var(--divider)" }}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-[13.5px] font-medium">
+                  <BellRing size={15} style={{ color: "var(--accent)" }} />
+                  <span>特别关心推送雷达 ({careUps.length})</span>
+                </div>
+                <button
+                  type="button"
+                  disabled={pollingCare || careUps.length === 0}
+                  onClick={async () => {
+                    setPollingCare(true);
+                    try {
+                      const alerts = await api.pollSpecialCareNow();
+                      if (alerts.length === 0) {
+                        toast.info("当前特别关心 UP 主暂无新开播或新投稿");
+                      } else {
+                        toast.success(`检测到 ${alerts.length} 条最新动态并已推送`);
+                      }
+                    } catch (e) {
+                      toast.error(String(e));
+                    } finally {
+                      setPollingCare(false);
+                    }
+                  }}
+                  className="lg-surface h-7 px-3 rounded-full text-[11.5px] font-medium pressable disabled:opacity-50"
+                >
+                  {pollingCare ? "检测中…" : "立即检测一次"}
+                </button>
+              </div>
+              {careUps.length === 0 ? (
+                <div
+                  className="text-[11.5px]"
+                  style={{ color: "var(--fg-muted)" }}
+                >
+                  在任意 UP 主主页、播放器或直播间点亮「特别关心」，开播或发新视频时会弹出 Windows 系统桌面通知。
+                </div>
+              ) : (
+                <div className="flex flex-wrap gap-1.5">
+                  {careUps.map((u) => (
+                    <span
+                      key={u.mid}
+                      className="inline-flex items-center gap-1.5 h-7.5 pl-2.5 pr-1.5 rounded-full text-[11.5px]"
+                      style={{
+                        background: "var(--surface)",
+                        color: "var(--fg)",
+                      }}
+                    >
+                      <span
+                        className={`w-1.5 h-1.5 rounded-full ${
+                          u.last_live_status === 1
+                            ? "bg-emerald-400"
+                            : "bg-slate-400/60"
+                        }`}
+                      />
+                      <span className="max-w-[120px] truncate">{u.name}</span>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await api.toggleSpecialCareUp(u.mid, u.name, u.face);
+                          setCareUps((prev) =>
+                            prev.filter((x) => x.mid !== u.mid),
+                          );
+                        }}
+                        title="移出特别关心"
+                        className="w-4.5 h-4.5 rounded-full flex items-center justify-center hover:bg-[var(--surface-hover)]"
+                      >
+                        <Trash2 size={10.5} />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Built-in GitHub Release Update Checker + China Mirror Accelerator */}
+            <div
+              className="space-y-2.5 pt-3.5"
+              style={{ borderTop: "1px solid var(--divider)" }}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-[13.5px] font-medium">
+                  <Download size={15} style={{ color: "var(--brand)" }} />
+                  <span>版本更新（当前 v1.1.0）</span>
+                </div>
+                <button
+                  type="button"
+                  disabled={checkingUpdate}
+                  onClick={async () => {
+                    setCheckingUpdate(true);
+                    try {
+                      const res = await api.checkAppUpdate();
+                      setUpdateResult(res);
+                      if (res.has_update) {
+                        toast.success(`发现新版本 v${res.latest_version}！`);
+                      } else {
+                        toast.success(`已是最新版本 (v${res.current_version})`);
+                      }
+                    } catch (e) {
+                      toast.error(String(e));
+                    } finally {
+                      setCheckingUpdate(false);
+                    }
+                  }}
+                  className="lg-accent-btn h-7.5 px-3 rounded-full text-[11.5px] font-semibold pressable disabled:opacity-60"
+                >
+                  {checkingUpdate ? "检查中…" : "检查更新"}
+                </button>
+              </div>
+              <div className="flex items-center justify-between text-[12px]">
+                <span style={{ color: "var(--fg-secondary)" }}>
+                  启动时静默检测 GitHub Release 新版本
+                </span>
+                <TogglePill
+                  checked={draft.auto_check_update !== false}
+                  onChange={() =>
+                    commit({
+                      auto_check_update: !(draft.auto_check_update !== false),
+                    })
+                  }
+                />
+              </div>
+              <div className="flex items-center justify-between text-[12px]">
+                <span style={{ color: "var(--fg-secondary)" }}>
+                  下载安装包启用国内镜像加速（ghfast）
+                </span>
+                <TogglePill
+                  checked={Boolean(draft.update_mirror)}
+                  onChange={() =>
+                    commit({ update_mirror: !draft.update_mirror })
+                  }
+                />
+              </div>
+              {updateResult && (
+                <div className="lg-surface rounded-2xl p-3 text-[12px] space-y-2">
+                  <div className="flex items-center justify-between font-semibold">
+                    <span>
+                      {updateResult.has_update
+                        ? `🎉 发现新版 v${updateResult.latest_version}`
+                        : `✅ 当前已是最新 v${updateResult.current_version}`}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        api.openExternalUrl(updateResult.html_url).catch(() => {})
+                      }
+                      className="text-[11.5px] flex items-center gap-1 hover:underline"
+                      style={{ color: "var(--brand)" }}
+                    >
+                      发布页 <ExternalLink size={11} />
+                    </button>
+                  </div>
+                  {updateResult.has_update && (
+                    <div className="flex flex-wrap gap-2 pt-0.5">
+                      {(draft.update_mirror
+                        ? updateResult.mirror_setup_url
+                        : updateResult.setup_url) && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            api
+                              .openExternalUrl(
+                                draft.update_mirror
+                                  ? updateResult.mirror_setup_url
+                                  : updateResult.setup_url,
+                              )
+                              .catch(() => {})
+                          }
+                          className="lg-accent-btn h-7.5 px-3 rounded-full text-[11.5px] font-semibold"
+                        >
+                          下载安装版 (.exe)
+                        </button>
+                      )}
+                      {(draft.update_mirror
+                        ? updateResult.mirror_portable_url
+                        : updateResult.portable_url) && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            api
+                              .openExternalUrl(
+                                draft.update_mirror
+                                  ? updateResult.mirror_portable_url
+                                  : updateResult.portable_url,
+                              )
+                              .catch(() => {})
+                          }
+                          className="lg-surface h-7.5 px-3 rounded-full text-[11.5px] font-medium"
+                        >
+                          下载绿色便携版 (.zip)
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
             {/* Optional BYOK AI Digest */}
@@ -1038,7 +1372,7 @@ export function FavFolderModal({
             exit={{ opacity: 0, scale: 0.96 }}
             transition={{ duration: 0.2, ease: [0.23, 1, 0.32, 1] }}
             onClick={(e) => e.stopPropagation()}
-            className="lg-modal w-full max-w-sm rounded-[24px] p-5 space-y-4"
+            className="lg-modal w-full max-w-sm rounded-[28px] p-5 space-y-4"
           >
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2 text-[15px] font-semibold">
@@ -1128,6 +1462,102 @@ export function FavFolderModal({
               >
                 {saving ? "保存中…" : "确定"}
               </button>
+            </div>
+          </motion.div>
+        </motion.div>
+      )}
+    </AnimatePresence>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/* 5. Built-in GitHub Release Update Available Liquid Glass Modal             */
+/* -------------------------------------------------------------------------- */
+export function UpdateAvailableModal({
+  open,
+  info,
+  useMirror,
+  onToggleMirror,
+  onClose,
+}: {
+  open: boolean;
+  info: UpdateCheckResult | null;
+  useMirror: boolean;
+  onToggleMirror: () => void;
+  onClose: () => void;
+}) {
+  return (
+    <AnimatePresence>
+      {open && info && (
+        <motion.div
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.16 }}
+          onClick={onClose}
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          style={{
+            background: "rgba(0, 0, 0, 0.48)",
+            backdropFilter: "blur(8px)",
+          }}
+        >
+          <motion.div
+            initial={{ opacity: 0, scale: 0.94, y: 10 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.95 }}
+            transition={{ duration: 0.2 }}
+            onClick={(e) => e.stopPropagation()}
+            className="lg-modal w-full max-w-[440px] rounded-[28px] p-6 space-y-4"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-[16px] font-bold">
+                <Sparkles size={17} style={{ color: "var(--brand)" }} />
+                <span>发现新版本 v{info.latest_version}</span>
+              </div>
+              <button
+                onClick={onClose}
+                className="w-8 h-8 rounded-full flex items-center justify-center hover:bg-[var(--surface-hover)]"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="text-[12px]" style={{ color: "var(--fg-muted)" }}>
+              当前版本 v{info.current_version} → 最新版本 v{info.latest_version}
+            </div>
+
+            <div className="lg-surface rounded-2xl p-3.5 max-h-52 overflow-y-auto kino-scroll text-[12.5px] leading-relaxed whitespace-pre-wrap">
+              {info.notes || "包含全新液态玻璃界面与功能体验升级。"}
+            </div>
+
+            <div className="flex items-center justify-between text-[12px]">
+              <span style={{ color: "var(--fg-secondary)" }}>
+                使用国内镜像加速下载（ghfast）
+              </span>
+              <TogglePill checked={useMirror} onChange={onToggleMirror} />
+            </div>
+
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+              <button
+                onClick={() => api.openExternalUrl(info.html_url).catch(() => {})}
+                className="lg-surface h-9 px-3.5 rounded-full text-[12px] font-medium flex items-center gap-1 pressable"
+              >
+                GitHub 页面 <ExternalLink size={12} />
+              </button>
+              {(useMirror ? info.mirror_setup_url : info.setup_url) && (
+                <button
+                  onClick={() =>
+                    api
+                      .openExternalUrl(
+                        useMirror ? info.mirror_setup_url : info.setup_url,
+                      )
+                      .catch(() => {})
+                  }
+                  className="lg-accent-btn h-9 px-4 rounded-full text-[12.5px] font-semibold flex items-center gap-1.5 pressable"
+                >
+                  <Download size={13.5} /> 立即下载安装版
+                </button>
+              )}
             </div>
           </motion.div>
         </motion.div>

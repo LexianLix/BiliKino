@@ -115,7 +115,7 @@ export function PlayQueueDrawer({
                 items.map((v, idx) => (
                   <div
                     key={v.bvid}
-                    className="lg-surface p-2 rounded-[14px] flex items-center gap-2.5 group"
+                    className="lg-surface p-2 rounded-[18px] flex items-center gap-2.5 group"
                   >
                     <button
                       onClick={() => {

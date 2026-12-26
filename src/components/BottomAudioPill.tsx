@@ -23,6 +23,7 @@ interface BottomAudioPillProps {
   currentIdx: number;
   playing: boolean;
   sleepRemainingSec: number | null;
+  liftAboveDock?: boolean;
   onOpenMusicRoom?: () => void;
   onResumeVideo: () => void;
   onTogglePlay: () => void;
@@ -37,6 +38,7 @@ export function BottomAudioPill({
   currentIdx,
   playing,
   sleepRemainingSec,
+  liftAboveDock = false,
   onOpenMusicRoom,
   onResumeVideo,
   onTogglePlay,
@@ -55,7 +57,7 @@ export function BottomAudioPill({
           animate={{ opacity: 1, y: 0, scale: 1 }}
           exit={{ opacity: 0, y: 16, scale: 0.96 }}
           transition={{ duration: 0.22, ease: [0.23, 1, 0.32, 1] }}
-          className="fixed bottom-5 left-1/2 -translate-x-1/2 z-30 select-none"
+          className={`fixed ${liftAboveDock ? "bottom-[84px]" : "bottom-5"} left-1/2 -translate-x-1/2 z-30 select-none transition-[bottom] duration-200`}
         >
           <div className="lg-island h-13.5 pl-2 pr-2.5 rounded-full flex items-center gap-2.5 max-w-[520px]">
             <button

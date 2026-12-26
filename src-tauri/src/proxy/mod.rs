@@ -7,10 +7,12 @@ use axum::{
     Router,
 };
 use bytes::Bytes;
-use futures_util::TryStreamExt;
+use futures_util::{stream, TryStreamExt};
 use serde::Deserialize;
 use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
 use std::sync::Arc;
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio::net::TcpListener;
 use tokio::sync::RwLock;
 
@@ -143,6 +145,18 @@ impl ProxyState {
         )
     }
 
+    pub fn local_file_url(&self, kind: &str, rel_path: &str) -> String {
+        if rel_path.is_empty() {
+            return String::new();
+        }
+        format!(
+            "{}/local-file?kind={}&path={}",
+            self.base_url(),
+            urlencoding::encode(kind),
+            urlencoding::encode(rel_path)
+        )
+    }
+
     pub async fn register_mpd(&self, id: String, xml: String) -> String {
         let mut map = self.mpds.write().await;
         if map.len() > 48 {
@@ -156,6 +170,162 @@ impl ProxyState {
 #[derive(Deserialize)]
 struct UrlQuery {
     url: String,
+}
+
+#[derive(Deserialize)]
+struct LocalFileQuery {
+    kind: String,
+    path: String,
+}
+
+fn guess_mime(path: &std::path::Path) -> &'static str {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("mp4") => "video/mp4",
+        Some("m4s") => "video/iso.segment",
+        Some("m4a") => "audio/mp4",
+        Some("webm") => "video/webm",
+        Some("jpg") | Some("jpeg") => "image/jpeg",
+        Some("png") => "image/png",
+        Some("webp") => "image/webp",
+        Some("gif") => "image/gif",
+        Some("json") => "application/json; charset=utf-8",
+        Some("srt") | Some("vtt") => "text/plain; charset=utf-8",
+        _ => "application/octet-stream",
+    }
+}
+
+async fn serve_local_file(
+    headers: HeaderMap,
+    Query(q): Query<LocalFileQuery>,
+) -> Response {
+    let base_root = dirs::data_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("BiliKino");
+    let sub = match q.kind.as_str() {
+        "cache" => "offline_cache",
+        "note" => "notes_img",
+        _ => {
+            return Response::builder()
+                .status(StatusCode::BAD_REQUEST)
+                .body(Body::empty())
+                .unwrap();
+        }
+    };
+    let allowed_root = base_root.join(sub);
+    let Ok(canon_root) = std::fs::canonicalize(&allowed_root) else {
+        return Response::builder()
+            .status(StatusCode::NOT_FOUND)
+            .body(Body::empty())
+            .unwrap();
+    };
+    let clean_rel = q.path.trim_start_matches(['/', '\\']);
+    let candidate = allowed_root.join(clean_rel);
+    let Ok(canon_target) = std::fs::canonicalize(&candidate) else {
+        return Response::builder()
+            .status(StatusCode::NOT_FOUND)
+            .body(Body::empty())
+            .unwrap();
+    };
+    if !canon_target.starts_with(&canon_root) || !canon_target.is_file() {
+        return Response::builder()
+            .status(StatusCode::FORBIDDEN)
+            .body(Body::empty())
+            .unwrap();
+    }
+    let Ok(mut file) = tokio::fs::File::open(&canon_target).await else {
+        return Response::builder()
+            .status(StatusCode::NOT_FOUND)
+            .body(Body::empty())
+            .unwrap();
+    };
+    let Ok(meta) = file.metadata().await else {
+        return Response::builder()
+            .status(StatusCode::INTERNAL_SERVER_ERROR)
+            .body(Body::empty())
+            .unwrap();
+    };
+    let total_len = meta.len();
+    let mime = guess_mime(&canon_target);
+
+    let (start, end, partial) = if let Some(range_val) = headers
+        .get(header::RANGE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.strip_prefix("bytes="))
+    {
+        let mut parts = range_val.split('-');
+        let s = parts.next().and_then(|x| x.parse::<u64>().ok()).unwrap_or(0);
+        let e = parts
+            .next()
+            .and_then(|x| {
+                if x.is_empty() {
+                    None
+                } else {
+                    x.parse::<u64>().ok()
+                }
+            })
+            .unwrap_or_else(|| total_len.saturating_sub(1))
+            .min(total_len.saturating_sub(1));
+        if s >= total_len || s > e {
+            return cors_headers(Response::builder())
+                .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                .header(header::CONTENT_RANGE, format!("bytes */{}", total_len))
+                .body(Body::empty())
+                .unwrap();
+        }
+        (s, e, true)
+    } else {
+        (0, total_len.saturating_sub(1), false)
+    };
+
+    if start > 0 && file.seek(std::io::SeekFrom::Start(start)).await.is_err() {
+        return Response::builder()
+            .status(StatusCode::INTERNAL_SERVER_ERROR)
+            .body(Body::empty())
+            .unwrap();
+    }
+
+    let remaining = if total_len == 0 {
+        0
+    } else {
+        end.saturating_sub(start) + 1
+    };
+
+    let chunk_stream = stream::try_unfold((file, remaining), |(mut f, rem)| async move {
+        if rem == 0 {
+            return Ok::<Option<(Bytes, (tokio::fs::File, u64))>, std::io::Error>(None);
+        }
+        let to_read = (rem as usize).min(65536);
+        let mut buf = vec![0u8; to_read];
+        let n = f.read(&mut buf).await?;
+        if n == 0 {
+            return Ok(None);
+        }
+        buf.truncate(n);
+        Ok(Some((Bytes::from(buf), (f, rem.saturating_sub(n as u64)))))
+    });
+
+    let mut builder = cors_headers(Response::builder())
+        .status(if partial {
+            StatusCode::PARTIAL_CONTENT
+        } else {
+            StatusCode::OK
+        })
+        .header(header::CONTENT_TYPE, mime)
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::CONTENT_LENGTH, remaining.to_string())
+        .header(header::CACHE_CONTROL, "public, max-age=3600");
+    if partial {
+        builder = builder.header(
+            header::CONTENT_RANGE,
+            format!("bytes {}-{}/{}", start, end, total_len),
+        );
+    }
+    builder.body(Body::from_stream(chunk_stream)).unwrap()
 }
 
 fn cors_headers(builder: http::response::Builder) -> http::response::Builder {
@@ -435,6 +605,7 @@ pub async fn start_proxy_server() -> ProxyState {
         .route("/media", get(proxy_media))
         .route("/hls", get(proxy_hls))
         .route("/mpd/{name}", get(serve_mpd))
+        .route("/local-file", get(serve_local_file))
         .with_state(state.clone());
 
     tokio::spawn(async move {

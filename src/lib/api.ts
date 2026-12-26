@@ -363,6 +363,103 @@ export interface BlockedUp {
   name: string;
 }
 
+export interface SpecialCareUp {
+  mid: number;
+  name: string;
+  face: string;
+  notify_live: boolean;
+  notify_video: boolean;
+  last_live_status: number;
+  last_room_id: number;
+  last_bvid: string;
+}
+
+export interface SpecialCareAlertEvent {
+  kind: "live" | "video";
+  mid: number;
+  up_name: string;
+  face: string;
+  title: string;
+  room_id: number;
+  bvid: string;
+  cover: string;
+}
+
+export interface SeriesSkipRule {
+  key: string;
+  title: string;
+  skip_intro_sec: number;
+  skip_outro_sec: number;
+}
+
+export interface VideoNoteView {
+  id: string;
+  bvid: string;
+  cid: number;
+  title: string;
+  owner: string;
+  time_sec: number;
+  content: string;
+  image_url: string;
+  image_file: string;
+  created_at: number;
+}
+
+export interface OfflineCacheItem {
+  bvid: string;
+  cid: number;
+  title: string;
+  owner: string;
+  duration: number;
+  cover_file: string;
+  video_file: string;
+  audio_file: string;
+  danmaku_file: string;
+  subtitle_file: string;
+  size_bytes: number;
+  muxed_mp4: boolean;
+  qn: number;
+  cached_at: number;
+}
+
+export interface OfflineCacheView {
+  item: OfflineCacheItem;
+  cover_url: string;
+  video_url: string;
+  audio_url: string;
+}
+
+export interface OfflinePlayBundle {
+  item: OfflineCacheItem;
+  cover_url: string;
+  video_url: string;
+  audio_url: string;
+  danmaku: DanmakuItem[];
+  subtitles: SubtitleCue[];
+}
+
+export interface OfflineCacheProgressEvent {
+  bvid: string;
+  title: string;
+  stage: string;
+  pct: number;
+  status: "caching" | "muxing" | "done" | "error";
+  error: string;
+}
+
+export interface UpdateCheckResult {
+  current_version: string;
+  latest_version: string;
+  has_update: boolean;
+  release_name: string;
+  notes: string;
+  html_url: string;
+  setup_url: string;
+  portable_url: string;
+  mirror_setup_url: string;
+  mirror_portable_url: string;
+}
+
 export interface UserProfile {
   logged_in: boolean;
   mid: number;
@@ -472,6 +569,18 @@ export interface UserPreferences {
   skip_outro_sec: number;
   auto_play_next: boolean;
   clipboard_sniff: boolean;
+  nav_dock_position: "bottom" | "left";
+  nav_dock_autohide: boolean;
+  min_rcmd_views: number;
+  hide_dynamic_ads: boolean;
+  eq_preset: "flat" | "cinema" | "concert" | "vocal" | "night" | "custom";
+  eq_gains: [number, number, number, number, number];
+  video_sharpen: number;
+  video_brightness: number;
+  video_contrast: number;
+  video_saturate: number;
+  auto_check_update: boolean;
+  update_mirror: boolean;
 }
 
 export const DEFAULT_PREFS: UserPreferences = {
@@ -517,6 +626,18 @@ export const DEFAULT_PREFS: UserPreferences = {
   skip_outro_sec: 0,
   auto_play_next: true,
   clipboard_sniff: false,
+  nav_dock_position: "bottom",
+  nav_dock_autohide: true,
+  min_rcmd_views: 0,
+  hide_dynamic_ads: true,
+  eq_preset: "flat",
+  eq_gains: [0, 0, 0, 0, 0],
+  video_sharpen: 0,
+  video_brightness: 1.0,
+  video_contrast: 1.0,
+  video_saturate: 1.0,
+  auto_check_update: true,
+  update_mirror: false,
 };
 
 export function probeCodecSupport(): { allowAv1: boolean; allowHevc: boolean } {
@@ -821,4 +942,74 @@ export const api = {
   savePrefs: (prefs: UserPreferences) => invoke<void>("save_prefs", { prefs }),
   setWindowFullscreen: (fullscreen: boolean) =>
     invoke<boolean>("set_window_fullscreen", { fullscreen }),
+  // v1.1.0 Flagship APIs
+  cacheVideoOffline: (params: {
+    bvid: string;
+    cid: number;
+    title: string;
+    owner: string;
+    coverUrl: string;
+    duration: number;
+    qn: number;
+  }) => invoke<OfflineCacheView>("cache_video_offline", params),
+  listOfflineCaches: () => invoke<OfflineCacheView[]>("list_offline_caches"),
+  deleteOfflineCache: (bvid: string) =>
+    invoke<void>("delete_offline_cache", { bvid }),
+  muxOfflineCache: (bvid: string) =>
+    invoke<OfflineCacheView>("mux_offline_cache", { bvid }),
+  getOfflinePlayBundle: (bvid: string) =>
+    invoke<OfflinePlayBundle>("get_offline_play_bundle", { bvid }),
+  checkFfmpegAvailable: () => invoke<boolean>("check_ffmpeg_available"),
+  openOfflineCacheFolder: () => invoke<void>("open_offline_cache_folder"),
+  getSpecialCareUps: () => invoke<SpecialCareUp[]>("get_special_care_ups"),
+  toggleSpecialCareUp: (mid: number, name: string, face: string) =>
+    invoke<boolean>("toggle_special_care_up", { mid, name, face }),
+  pollSpecialCareNow: () =>
+    invoke<SpecialCareAlertEvent[]>("poll_special_care_now"),
+  getSkipRules: () => invoke<SeriesSkipRule[]>("get_skip_rules"),
+  saveSkipRule: (rule: SeriesSkipRule) =>
+    invoke<void>("save_skip_rule", { rule }),
+  deleteSkipRule: (key: string) => invoke<void>("delete_skip_rule", { key }),
+  getVideoNotes: (bvid?: string | null) =>
+    invoke<VideoNoteView[]>("get_video_notes", { bvid: bvid ?? null }),
+  addVideoNote: (params: {
+    bvid: string;
+    cid: number;
+    title: string;
+    owner: string;
+    timeSec: number;
+    content: string;
+    imageBase64?: string | null;
+  }) =>
+    invoke<VideoNoteView>("add_video_note", {
+      ...params,
+      imageBase64: params.imageBase64 ?? null,
+    }),
+  deleteVideoNote: (id: string) => invoke<void>("delete_video_note", { id }),
+  exportNotesMarkdown: (bvid: string, title: string, owner: string) =>
+    invoke<string>("export_notes_markdown", { bvid, title, owner }),
+  saveMediaClipBytes: (
+    filename: string,
+    base64Data: string,
+    copyToClipboard = true,
+  ) =>
+    invoke<string>("save_media_clip_bytes", {
+      filename,
+      base64Data,
+      copyToClipboard,
+    }),
+  checkAppUpdate: () => invoke<UpdateCheckResult>("check_app_update"),
+  openExternalUrl: (url: string) => invoke<void>("open_external_url", { url }),
+  openPopoutWindow: (
+    kind: "video" | "live",
+    targetId: string,
+    title: string,
+    initialTime?: number,
+  ) =>
+    invoke<string>("open_popout_window", {
+      kind,
+      targetId,
+      title,
+      initialTime: initialTime ?? null,
+    }),
 };

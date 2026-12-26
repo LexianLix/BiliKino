@@ -8,15 +8,19 @@ use bili::client::{
     QrPollStatus, QrSession, ResolvedInput, SponsorSegment, SubtitleCue, UpCollection,
     UpSearchItem, UpSpaceBundle, UserProfile, VideoCard, VideoDetail, VideoshotData,
 };
+use bili::extras::{
+    detect_ffmpeg_path, OfflineCacheView, OfflinePlayBundle, SpecialCareAlertEvent,
+    UpdateCheckResult, VideoNoteView,
+};
 use bili::live_ws::LiveWsManager;
 use bili::store::{
-    EpisodeResume, LocalHistoryItem, PublicAccountInfo, UserPreferences, VideoBookmark,
-    WindowBounds,
+    EpisodeResume, LocalHistoryItem, PublicAccountInfo, SeriesSkipRule, SpecialCareUp, StateStore,
+    UserPreferences, VideoBookmark, WindowBounds,
 };
 use std::sync::Arc;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 
 struct AppState {
     bili: Arc<BiliClient>,
@@ -1033,6 +1037,229 @@ async fn save_prefs(
     Ok(())
 }
 
+/* ---------------- v1.1.0 Flagship Commands ---------------- */
+
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+async fn cache_video_offline(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    bvid: String,
+    cid: u64,
+    title: String,
+    owner: String,
+    cover_url: String,
+    duration: u64,
+    qn: u64,
+) -> Result<OfflineCacheView, String> {
+    state
+        .bili
+        .cache_video_offline(&app, &bvid, cid, &title, &owner, &cover_url, duration, qn)
+        .await
+}
+
+#[tauri::command]
+async fn list_offline_caches(state: State<'_, AppState>) -> Result<Vec<OfflineCacheView>, String> {
+    Ok(state.bili.list_offline_caches().await)
+}
+
+#[tauri::command]
+async fn delete_offline_cache(state: State<'_, AppState>, bvid: String) -> Result<(), String> {
+    state.bili.delete_offline_cache(&bvid).await
+}
+
+#[tauri::command]
+async fn mux_offline_cache(
+    state: State<'_, AppState>,
+    bvid: String,
+) -> Result<OfflineCacheView, String> {
+    state.bili.mux_offline_cache(&bvid).await
+}
+
+#[tauri::command]
+async fn get_offline_play_bundle(
+    state: State<'_, AppState>,
+    bvid: String,
+) -> Result<OfflinePlayBundle, String> {
+    state.bili.get_offline_play_bundle(&bvid).await
+}
+
+#[tauri::command]
+fn check_ffmpeg_available() -> bool {
+    detect_ffmpeg_path().is_some()
+}
+
+#[tauri::command]
+fn open_offline_cache_folder() -> Result<(), String> {
+    let dir = StateStore::offline_cache_dir();
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("explorer")
+            .arg(&dir)
+            .spawn()
+            .map_err(|e| format!("无法打开离线缓存目录: {}", e))?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn get_special_care_ups(state: State<'_, AppState>) -> Result<Vec<SpecialCareUp>, String> {
+    Ok(state.bili.get_special_care_ups().await)
+}
+
+#[tauri::command]
+async fn toggle_special_care_up(
+    state: State<'_, AppState>,
+    mid: u64,
+    name: String,
+    face: String,
+) -> Result<bool, String> {
+    Ok(state.bili.toggle_special_care_up(mid, name, face).await)
+}
+
+#[tauri::command]
+async fn poll_special_care_now(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Vec<SpecialCareAlertEvent>, String> {
+    Ok(state.bili.poll_special_care_once(&app, true).await)
+}
+
+#[tauri::command]
+async fn get_skip_rules(state: State<'_, AppState>) -> Result<Vec<SeriesSkipRule>, String> {
+    Ok(state.bili.get_skip_rules().await)
+}
+
+#[tauri::command]
+async fn save_skip_rule(state: State<'_, AppState>, rule: SeriesSkipRule) -> Result<(), String> {
+    state.bili.save_skip_rule(rule).await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn delete_skip_rule(state: State<'_, AppState>, key: String) -> Result<(), String> {
+    state.bili.delete_skip_rule(&key).await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn get_video_notes(
+    state: State<'_, AppState>,
+    bvid: Option<String>,
+) -> Result<Vec<VideoNoteView>, String> {
+    Ok(state.bili.get_video_notes(bvid).await)
+}
+
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+async fn add_video_note(
+    state: State<'_, AppState>,
+    bvid: String,
+    cid: u64,
+    title: String,
+    owner: String,
+    time_sec: f64,
+    content: String,
+    image_base64: Option<String>,
+) -> Result<VideoNoteView, String> {
+    state
+        .bili
+        .add_video_note(bvid, cid, title, owner, time_sec, content, image_base64)
+        .await
+}
+
+#[tauri::command]
+async fn delete_video_note(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    state.bili.delete_video_note(&id).await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn export_notes_markdown(
+    state: State<'_, AppState>,
+    bvid: String,
+    title: String,
+    owner: String,
+) -> Result<String, String> {
+    state.bili.export_notes_markdown(&bvid, &title, &owner).await
+}
+
+#[tauri::command]
+fn save_media_clip_bytes(
+    filename: String,
+    base64_data: String,
+    copy_to_clipboard: bool,
+) -> Result<String, String> {
+    BiliClient::save_media_clip_bytes(&filename, &base64_data, copy_to_clipboard)
+}
+
+#[tauri::command]
+async fn check_app_update(state: State<'_, AppState>) -> Result<UpdateCheckResult, String> {
+    state.bili.check_app_update().await
+}
+
+#[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return Err("仅支持打开 http/https 链接".into());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("explorer")
+            .arg(&url)
+            .spawn()
+            .map_err(|e| format!("打开链接失败: {}", e))?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn open_popout_window(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    kind: String,
+    target_id: String,
+    title: String,
+    initial_time: Option<f64>,
+) -> Result<String, String> {
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    let label = format!("popout-{}-{}", kind, ts);
+    let mut url_str = format!(
+        "index.html?popout={}&target={}&title={}",
+        urlencoding::encode(&kind),
+        urlencoding::encode(&target_id),
+        urlencoding::encode(&title),
+    );
+    if let Some(t) = initial_time {
+        if t > 1.0 {
+            url_str.push_str(&format!("&t={:.1}", t));
+        }
+    }
+    let prefs = state.bili.get_prefs().await;
+    let win = WebviewWindowBuilder::new(&app, &label, WebviewUrl::App(url_str.into()))
+        .title(format!("{} · BiliKino", title))
+        .inner_size(780.0, 468.0)
+        .min_inner_size(420.0, 260.0)
+        .decorations(false)
+        .transparent(true)
+        .always_on_top(true)
+        .resizable(true)
+        .build()
+        .map_err(|e| format!("创建独立小窗失败: {}", e))?;
+
+    let _ = win.set_shadow(true);
+    let mode = if prefs.wallpaper == "custom" && !prefs.custom_wallpaper.is_empty() {
+        "pure"
+    } else {
+        prefs.backdrop_mode.as_str()
+    };
+    apply_native_backdrop(&win, mode, prefs.theme == "dark", prefs.glass_opacity);
+    Ok(label)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -1066,6 +1293,15 @@ pub fn run() {
                 );
             }
             let live_ws = Arc::new(LiveWsManager::new());
+            let bili_radar = bili.clone();
+            let app_radar = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(18)).await;
+                loop {
+                    let _ = bili_radar.poll_special_care_once(&app_radar, false).await;
+                    tokio::time::sleep(std::time::Duration::from_secs(90)).await;
+                }
+            });
             app.manage(AppState { bili, live_ws });
 
             // Native Windows System Tray Icon (show / toggle audio / quit)
@@ -1221,6 +1457,27 @@ pub fn run() {
             hide_to_tray,
             quit_app,
             set_window_fullscreen,
+            cache_video_offline,
+            list_offline_caches,
+            delete_offline_cache,
+            mux_offline_cache,
+            get_offline_play_bundle,
+            check_ffmpeg_available,
+            open_offline_cache_folder,
+            get_special_care_ups,
+            toggle_special_care_up,
+            poll_special_care_now,
+            get_skip_rules,
+            save_skip_rule,
+            delete_skip_rule,
+            get_video_notes,
+            add_video_note,
+            delete_video_note,
+            export_notes_markdown,
+            save_media_clip_bytes,
+            check_app_update,
+            open_external_url,
+            open_popout_window,
         ])
         .run(tauri::generate_context!())
         .expect("error while running BiliKino");

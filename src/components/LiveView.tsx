@@ -24,6 +24,8 @@ import {
   LayoutGrid,
   Camera,
   Filter,
+  ExternalLink,
+  BellRing,
 } from "lucide-react";
 import { toast } from "sonner";
 import {
@@ -148,7 +150,7 @@ export function LiveView({
       className="video-tile group cursor-pointer select-none"
     >
       <div
-        className="relative aspect-[16/9] rounded-[12px] overflow-hidden"
+        className="lg-media-frame relative aspect-[16/9] rounded-[20px] overflow-hidden"
         style={{ background: "var(--skeleton)" }}
       >
         {r.cover ? (
@@ -368,7 +370,7 @@ export function LiveView({
             {Array.from({ length: 10 }).map((_, i) => (
               <div
                 key={i}
-                className="aspect-[16/9] rounded-[12px] animate-pulse"
+                className="aspect-[16/9] rounded-[20px] animate-pulse"
                 style={{ background: "var(--skeleton)" }}
               />
             ))}
@@ -748,13 +750,59 @@ export function LiveTheaterOverlay({
             </div>
 
             <div className="flex items-center gap-2 shrink-0">
+              <button
+                onClick={async () => {
+                  try {
+                    await api.openPopoutWindow(
+                      "live",
+                      String(room.room_id),
+                      room.title || room.uname || `直播间 ${room.room_id}`,
+                    );
+                    toast.success("已拆出独立液态玻璃直播小窗");
+                  } catch (e) {
+                    toast.error(String(e));
+                  }
+                }}
+                title="拆出为独立置顶液态玻璃小窗"
+                className="lg-surface h-9 px-3.5 rounded-full text-[12px] font-medium flex items-center gap-1.5 pressable"
+                style={{ color: "var(--fg)" }}
+              >
+                <ExternalLink size={13} style={{ color: "var(--brand)" }} />
+                <span>独立小窗</span>
+              </button>
+              {room.uid > 0 && (
+                <button
+                  onClick={async () => {
+                    try {
+                      const next = await api.toggleSpecialCareUp(
+                        room.uid,
+                        room.uname || `主播 ${room.uid}`,
+                        room.face || "",
+                      );
+                      toast.success(
+                        next
+                          ? `已开启「${room.uname}」开播桌面推送`
+                          : `已取消特别关心「${room.uname}」`,
+                      );
+                    } catch (e) {
+                      toast.error(String(e));
+                    }
+                  }}
+                  title="特别关心（开播时弹 Windows 桌面通知）"
+                  className="lg-surface w-9 h-9 rounded-full flex items-center justify-center pressable"
+                  style={{ color: "var(--accent-ink)" }}
+                >
+                  <BellRing size={14} />
+                </button>
+              )}
               {room.uid > 0 && (
                 <button
                   onClick={handleToggleFollow}
-                  className="h-9 px-4 rounded-full text-[12.5px] font-semibold flex items-center gap-1.5 pressable"
+                  className={`h-9 px-4 rounded-full text-[12.5px] font-semibold flex items-center gap-1.5 pressable ${
+                    followed ? "lg-surface" : "lg-accent-btn"
+                  }`}
                   style={{
-                    background: followed ? "var(--surface)" : "var(--brand)",
-                    color: followed ? "var(--fg)" : "#ffffff",
+                    color: followed ? "var(--fg)" : "var(--brand-ink)",
                   }}
                 >
                   {followed ? <Check size={13.5} /> : <UserPlus size={13.5} />}
@@ -784,7 +832,7 @@ export function LiveTheaterOverlay({
             className={
               isFullscreen
                 ? "relative w-full h-full bg-black overflow-hidden group"
-                : "relative aspect-video w-full rounded-[16px] overflow-hidden bg-black shadow-lg group"
+                : "relative aspect-video w-full rounded-[24px] overflow-hidden bg-black shadow-2xl group"
             }
           >
             <video
@@ -983,7 +1031,7 @@ export function LiveTheaterOverlay({
 
           {/* RIGHT 30%: Real-Time Live Chat Room */}
           {!isFullscreen && (
-            <aside className="lg-rail rounded-[18px] h-[540px] lg:h-[calc(100vh-160px)] min-h-[420px] flex flex-col overflow-hidden">
+            <aside className="lg-rail rounded-[24px] h-[540px] lg:h-[calc(100vh-160px)] min-h-[420px] flex flex-col overflow-hidden">
               <div
                 className="relative z-10 px-4 py-3 flex items-center justify-between gap-2 text-[13px] font-semibold shrink-0"
                 style={{ borderBottom: "1px solid var(--divider)" }}

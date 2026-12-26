@@ -311,7 +311,7 @@ export function SearchResultsView({
             {Array.from({ length: 12 }).map((_, i) => (
               <div
                 key={i}
-                className="aspect-[3/4] rounded-[12px] animate-pulse"
+                className="aspect-[3/4] rounded-[20px] animate-pulse"
                 style={{ background: "var(--skeleton)" }}
               />
             ))}
@@ -333,7 +333,7 @@ export function SearchResultsView({
                   className="video-tile group cursor-pointer select-none"
                 >
                   <div
-                    className="relative aspect-[3/4] rounded-[12px] overflow-hidden"
+                    className="lg-media-frame relative aspect-[3/4] rounded-[20px] overflow-hidden"
                     style={{ background: "var(--skeleton)" }}
                   >
                     {item.cover && (
@@ -406,7 +406,7 @@ export function SearchResultsView({
             {Array.from({ length: 8 }).map((_, i) => (
               <div
                 key={i}
-                className="aspect-[16/9] rounded-[12px] animate-pulse"
+                className="aspect-[16/9] rounded-[20px] animate-pulse"
                 style={{ background: "var(--skeleton)" }}
               />
             ))}
@@ -428,7 +428,7 @@ export function SearchResultsView({
                   className="video-tile group cursor-pointer select-none"
                 >
                   <div
-                    className="relative aspect-[16/9] rounded-[12px] overflow-hidden"
+                    className="lg-media-frame relative aspect-[16/9] rounded-[20px] overflow-hidden"
                     style={{ background: "var(--skeleton)" }}
                   >
                     {r.cover && (
@@ -503,7 +503,7 @@ export function SearchResultsView({
           {Array.from({ length: 9 }).map((_, i) => (
             <div
               key={i}
-              className="h-24 rounded-[16px] animate-pulse"
+              className="h-24 rounded-[22px] animate-pulse"
               style={{ background: "var(--skeleton)" }}
             />
           ))}
@@ -522,7 +522,7 @@ export function SearchResultsView({
               <button
                 key={u.mid}
                 onClick={() => onOpenUpSpace(u.mid, u.uname)}
-                className="video-tile p-3.5 rounded-[16px] flex items-center gap-3.5 text-left pressable hover:bg-[var(--surface)] transition-colors"
+                className="video-tile p-3.5 rounded-[22px] flex items-center gap-3.5 text-left pressable hover:bg-[var(--surface)] transition-colors"
                 style={{ border: "1px solid var(--divider)" }}
               >
                 {u.face && (

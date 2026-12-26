@@ -286,7 +286,7 @@ export function BangumiView({
 
       {/* Multi-Dimensional Liquid Glass Index Filters */}
       {sub === "index" && (
-        <div className="lg-surface rounded-[18px] p-3.5 space-y-2.5 text-[12px]">
+        <div className="lg-surface rounded-[24px] p-4 space-y-2.5 text-[12px]">
           <div className="flex flex-wrap items-center gap-1.5">
             <span
               className="w-10 text-[11.5px] shrink-0"
@@ -435,7 +435,7 @@ export function BangumiView({
           {Array.from({ length: 12 }).map((_, i) => (
             <div key={i} className="space-y-2">
               <div
-                className="aspect-[3/4] rounded-[12px] animate-pulse"
+                className="aspect-[3/4] rounded-[20px] animate-pulse"
                 style={{ background: "var(--skeleton)" }}
               />
               <div
@@ -459,7 +459,7 @@ export function BangumiView({
           {(sub === "anime" || sub === "guochuang") && activeItems[0] && (
             <div
               onClick={() => handleOpenItem(activeItems[0])}
-              className="lg-island relative rounded-[24px] overflow-hidden min-h-[196px] p-5 md:p-6 flex items-center gap-6 cursor-pointer group select-none"
+              className="lg-island relative rounded-[28px] overflow-hidden min-h-[196px] p-5 md:p-6 flex items-center gap-6 cursor-pointer group select-none"
             >
               {activeItems[0].cover && (
                 <img
@@ -468,7 +468,7 @@ export function BangumiView({
                   className="pointer-events-none absolute inset-0 w-full h-full object-cover scale-110 blur-[36px] saturate-[1.7] opacity-38 transition-transform duration-500 group-hover:scale-125"
                 />
               )}
-              <div className="relative z-10 w-28 sm:w-32 aspect-[3/4] rounded-[14px] overflow-hidden shadow-2xl shrink-0 ring-1 ring-white/30">
+              <div className="relative z-10 w-28 sm:w-32 aspect-[3/4] rounded-[18px] overflow-hidden shadow-2xl shrink-0 ring-1 ring-white/30">
                 {activeItems[0].cover && (
                   <img
                     src={activeItems[0].cover}
@@ -537,7 +537,7 @@ export function BangumiView({
                   className="video-tile group cursor-pointer select-none"
                 >
                   <div
-                    className="relative aspect-[3/4] rounded-[12px] overflow-hidden"
+                    className="lg-media-frame relative aspect-[3/4] rounded-[20px] overflow-hidden"
                     style={{ background: "var(--skeleton)" }}
                   >
                     {item.cover && (

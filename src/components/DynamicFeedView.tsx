@@ -35,6 +35,9 @@ interface DynamicFeedViewProps {
   followingUps?: UpSearchItem[];
   hostMid?: number | null;
   refreshToken?: number;
+  hideDynamicAds?: boolean;
+  blockedUpMids?: number[];
+  blockedKeywords?: string;
   onPlayVideo: (video: VideoCard) => void;
   onOpenBangumi: (detail: BangumiDetail) => void;
   onOpenLive: (room: LiveRoom) => void;
@@ -67,6 +70,9 @@ export function DynamicFeedView({
   followingUps = [],
   hostMid = null,
   refreshToken = 0,
+  hideDynamicAds = true,
+  blockedUpMids = [],
+  blockedKeywords = "",
   onPlayVideo,
   onOpenBangumi,
   onOpenLive,
@@ -111,6 +117,26 @@ export function DynamicFeedView({
     if (!q) return followingUps;
     return followingUps.filter((u) => u.uname.toLowerCase().includes(q));
   }, [followingUps, upSearch]);
+
+  const visiblePosts = useMemo(() => {
+    const midSet = blockedUpMids.length > 0 ? new Set(blockedUpMids) : null;
+    const kwList = blockedKeywords
+      .split(/[,，\n]+/)
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean);
+    const adPatterns = ["互动抽奖", "预约直播抽奖", "专属优惠券", "领券下单", "拼多多百亿补贴"];
+    return posts.filter((p) => {
+      if (midSet && p.author_mid > 0 && midSet.has(p.author_mid)) return false;
+      const corpus = `${p.text} ${p.extra_title} ${p.video?.title || ""}`.toLowerCase();
+      if (hideDynamicAds && adPatterns.some((ad) => corpus.includes(ad))) {
+        return false;
+      }
+      if (kwList.length > 0 && kwList.some((k) => corpus.includes(k))) {
+        return false;
+      }
+      return true;
+    });
+  }, [posts, hideDynamicAds, blockedUpMids, blockedKeywords]);
 
   const load = useCallback(
     async (append = false, nextOff = "") => {
@@ -577,7 +603,7 @@ export function DynamicFeedView({
     >
       {/* LEFT STICKY LIQUID GLASS FOLLOWED UP RAIL (Zero wasted horizontal whitespace!) */}
       {!hostMid && (
-        <aside className="lg-rail rounded-[20px] p-3 space-y-2.5 lg:sticky lg:top-2">
+        <aside className="lg-rail rounded-[24px] p-3.5 space-y-2.5 lg:sticky lg:top-2">
           <div
             className="relative z-10 h-8.5 px-2.5 rounded-full flex items-center gap-1.5"
             style={{ background: "var(--input-bg)" }}
@@ -650,7 +676,7 @@ export function DynamicFeedView({
         {!hostMid && !selectedUpMid && (
           <form
             onSubmit={handlePublishDynamic}
-            className="lg-surface rounded-[18px] p-3 flex items-center gap-2.5"
+            className="lg-surface rounded-[24px] p-3.5 flex items-center gap-2.5"
           >
             <input
               value={newPostText}
@@ -754,7 +780,7 @@ export function DynamicFeedView({
         ) : isVideoGridMode ? (
           /* Full-Width 3/4-Column Borderless Video Card Grid for 视频投稿 / 番剧更新 */
           <div className="grid grid-cols-2 md:grid-cols-3 2xl:grid-cols-4 gap-x-5 gap-y-7">
-            {posts
+            {visiblePosts
               .filter((p) => p.video)
               .map((post) => {
                 const v = post.video!;
@@ -806,7 +832,7 @@ export function DynamicFeedView({
                       </span>
                     </div>
                     <div
-                      className="relative aspect-[16/9] rounded-[12px] overflow-hidden"
+                      className="lg-media-frame relative aspect-[16/9] rounded-[20px] overflow-hidden"
                       style={{ background: "var(--skeleton)" }}
                     >
                       {v.cover && (
@@ -834,9 +860,9 @@ export function DynamicFeedView({
               })}
           </div>
         ) : (
-          /* Full-Width 2-Column Masonry Grid (Zero Wasted Desktop Space!) */
+          /* Full-Width 2-Column Masonry Grid (Large R-Corner Liquid Glass Cards!) */
           <div className="columns-1 xl:columns-2 gap-4">
-            {posts.map((post) => {
+            {visiblePosts.map((post) => {
               const isLiked = likedIds[post.id_str] ?? post.liked;
               const commentsOpen = openCommentId === post.id_str;
               const repostOpen = repostOpenId === post.id_str;
@@ -844,7 +870,7 @@ export function DynamicFeedView({
               return (
                 <article
                   key={post.id_str}
-                  className="lg-surface break-inside-avoid mb-4 rounded-[18px] p-4 space-y-3"
+                  className="lg-surface break-inside-avoid mb-4 rounded-[24px] p-4.5 space-y-3"
                 >
                   <div className="flex items-center justify-between gap-2">
                     <button

@@ -16,10 +16,12 @@ import {
   ListMusic,
   Mic2,
   Sparkles,
+  Sliders,
 } from "lucide-react";
-import { api, type AudioProfile, type SubtitleCue } from "../lib/api";
+import { api, type AudioProfile, type SubtitleCue, type UserPreferences } from "../lib/api";
 import { formatDuration } from "../lib/format";
 import type { AudioQueueTrack } from "./BottomAudioPill";
+import { PictureAndEqPanel } from "./PlayerStudioModals";
 
 interface MusicRoomViewProps {
   open: boolean;
@@ -29,6 +31,8 @@ interface MusicRoomViewProps {
   audioRef: React.RefObject<HTMLAudioElement | null>;
   audioProfile: AudioProfile;
   volumeBoost: number;
+  prefs: UserPreferences;
+  onUpdatePrefs: (patch: Partial<UserPreferences>) => void;
   sleepRemainingSec: number | null;
   onChangeProfile: (p: AudioProfile) => void;
   onChangeBoost: (b: number) => void;
@@ -53,6 +57,8 @@ export function MusicRoomView({
   audioRef,
   audioProfile,
   volumeBoost,
+  prefs,
+  onUpdatePrefs,
   sleepRemainingSec,
   onChangeProfile,
   onChangeBoost,
@@ -73,7 +79,7 @@ export function MusicRoomView({
   const [dur, setDur] = useState(0);
   const [vol, setVol] = useState(0.9);
   const [muted, setMuted] = useState(false);
-  const [rightTab, setRightTab] = useState<"lyrics" | "queue">("queue");
+  const [rightTab, setRightTab] = useState<"lyrics" | "queue" | "eq">("queue");
   const [lyrics, setLyrics] = useState<SubtitleCue[]>([]);
   const activeLyricRef = useRef<HTMLButtonElement | null>(null);
 
@@ -397,9 +403,9 @@ export function MusicRoomView({
               </div>
             </div>
 
-            {/* Right: Synchronized Lyrics OR Queue Drawer */}
-            <div className="lg-cinema-drawer h-[68vh] rounded-[24px] p-4 flex flex-col min-h-0">
-              <div className="p-1 rounded-full bg-white/10 grid grid-cols-2 gap-1 text-[12px] shrink-0 mb-3">
+            {/* Right: Synchronized Lyrics, Queue, or 5-Band EQ Drawer */}
+            <div className="lg-cinema-drawer h-[68vh] rounded-[28px] p-4 flex flex-col min-h-0">
+              <div className="p-1 rounded-full bg-white/10 grid grid-cols-3 gap-1 text-[12px] shrink-0 mb-3">
                 <button
                   onClick={() => setRightTab("lyrics")}
                   className="h-8 rounded-full flex items-center justify-center gap-1.5 font-medium pressable"
@@ -410,7 +416,7 @@ export function MusicRoomView({
                         : "transparent",
                   }}
                 >
-                  <Mic2 size={13.5} /> 滚动歌词 ({lyrics.length})
+                  <Mic2 size={13} /> 歌词 ({lyrics.length})
                 </button>
                 <button
                   onClick={() => setRightTab("queue")}
@@ -422,11 +428,31 @@ export function MusicRoomView({
                         : "transparent",
                   }}
                 >
-                  <ListMusic size={13.5} /> 歌单队列 ({queue.length})
+                  <ListMusic size={13} /> 队列 ({queue.length})
+                </button>
+                <button
+                  onClick={() => setRightTab("eq")}
+                  className="h-8 rounded-full flex items-center justify-center gap-1.5 font-medium pressable"
+                  style={{
+                    background:
+                      rightTab === "eq"
+                        ? "rgba(255,255,255,0.22)"
+                        : "transparent",
+                  }}
+                >
+                  <Sliders size={13} /> 均衡器 EQ
                 </button>
               </div>
 
-              {rightTab === "lyrics" ? (
+              {rightTab === "eq" ? (
+                <div className="flex-1 overflow-y-auto kino-scroll px-1 py-2">
+                  <PictureAndEqPanel
+                    mode="eq-only"
+                    prefs={prefs}
+                    onUpdatePrefs={onUpdatePrefs}
+                  />
+                </div>
+              ) : rightTab === "lyrics" ? (
                 lyrics.length === 0 ? (
                   <div className="flex-1 flex flex-col items-center justify-center text-center text-[13px] text-white/55 px-6 space-y-2">
                     <Mic2 size={24} className="opacity-45" />

@@ -101,6 +101,78 @@ fn default_preferred_codec() -> String {
 fn default_volume_boost() -> f64 {
     1.0
 }
+fn default_nav_dock_position() -> String {
+    "bottom".to_string()
+}
+fn default_eq_preset() -> String {
+    "flat".to_string()
+}
+fn default_eq_gains() -> [f64; 5] {
+    [0.0, 0.0, 0.0, 0.0, 0.0]
+}
+fn default_one() -> f64 {
+    1.0
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SpecialCareUp {
+    pub mid: u64,
+    pub name: String,
+    pub face: String,
+    #[serde(default = "default_true")]
+    pub notify_live: bool,
+    #[serde(default = "default_true")]
+    pub notify_video: bool,
+    #[serde(default)]
+    pub last_live_status: u8,
+    #[serde(default)]
+    pub last_room_id: u64,
+    #[serde(default)]
+    pub last_bvid: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SeriesSkipRule {
+    pub key: String,
+    pub title: String,
+    pub skip_intro_sec: u32,
+    pub skip_outro_sec: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VideoNote {
+    pub id: String,
+    pub bvid: String,
+    pub cid: u64,
+    pub title: String,
+    pub owner: String,
+    pub time_sec: f64,
+    pub content: String,
+    #[serde(default)]
+    pub image_file: String,
+    pub created_at: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OfflineCacheItem {
+    pub bvid: String,
+    pub cid: u64,
+    pub title: String,
+    pub owner: String,
+    pub duration: u64,
+    pub cover_file: String,
+    pub video_file: String,
+    #[serde(default)]
+    pub audio_file: String,
+    #[serde(default)]
+    pub danmaku_file: String,
+    #[serde(default)]
+    pub subtitle_file: String,
+    pub size_bytes: u64,
+    pub muxed_mp4: bool,
+    pub qn: u64,
+    pub cached_at: u64,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BlockedUp {
@@ -185,6 +257,30 @@ pub struct UserPreferences {
     pub auto_play_next: bool,
     #[serde(default)]
     pub clipboard_sniff: bool,
+    #[serde(default = "default_nav_dock_position")]
+    pub nav_dock_position: String, // "bottom" | "left"
+    #[serde(default = "default_true")]
+    pub nav_dock_autohide: bool,
+    #[serde(default)]
+    pub min_rcmd_views: u64,
+    #[serde(default = "default_true")]
+    pub hide_dynamic_ads: bool,
+    #[serde(default = "default_eq_preset")]
+    pub eq_preset: String, // "flat" | "cinema" | "concert" | "vocal" | "night" | "custom"
+    #[serde(default = "default_eq_gains")]
+    pub eq_gains: [f64; 5],
+    #[serde(default)]
+    pub video_sharpen: f64, // 0.0 .. 1.0
+    #[serde(default = "default_one")]
+    pub video_brightness: f64, // 0.7 .. 1.3
+    #[serde(default = "default_one")]
+    pub video_contrast: f64, // 0.75 .. 1.35
+    #[serde(default = "default_one")]
+    pub video_saturate: f64, // 0.6 .. 1.5
+    #[serde(default = "default_true")]
+    pub auto_check_update: bool,
+    #[serde(default)]
+    pub update_mirror: bool,
 }
 
 impl Default for UserPreferences {
@@ -232,6 +328,18 @@ impl Default for UserPreferences {
             skip_outro_sec: 0,
             auto_play_next: true,
             clipboard_sniff: false,
+            nav_dock_position: "bottom".to_string(),
+            nav_dock_autohide: true,
+            min_rcmd_views: 0,
+            hide_dynamic_ads: true,
+            eq_preset: "flat".to_string(),
+            eq_gains: [0.0, 0.0, 0.0, 0.0, 0.0],
+            video_sharpen: 0.0,
+            video_brightness: 1.0,
+            video_contrast: 1.0,
+            video_saturate: 1.0,
+            auto_check_update: true,
+            update_mirror: false,
         }
     }
 }
@@ -242,6 +350,12 @@ pub struct BackupBundle {
     pub prefs: UserPreferences,
     pub bookmarks: Vec<VideoBookmark>,
     pub episode_resume: HashMap<String, EpisodeResume>,
+    #[serde(default)]
+    pub special_care_ups: Vec<SpecialCareUp>,
+    #[serde(default)]
+    pub skip_rules: HashMap<String, SeriesSkipRule>,
+    #[serde(default)]
+    pub video_notes: Vec<VideoNote>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -257,6 +371,14 @@ pub struct PersistedState {
     pub bookmarks: Vec<VideoBookmark>,
     #[serde(default)]
     pub episode_resume: HashMap<String, EpisodeResume>,
+    #[serde(default)]
+    pub special_care_ups: Vec<SpecialCareUp>,
+    #[serde(default)]
+    pub skip_rules: HashMap<String, SeriesSkipRule>,
+    #[serde(default)]
+    pub video_notes: Vec<VideoNote>,
+    #[serde(default)]
+    pub offline_caches: Vec<OfflineCacheItem>,
     #[serde(default)]
     pub window_bounds: Option<WindowBounds>,
     #[serde(default)]
@@ -385,10 +507,13 @@ impl StateStore {
             safe_prefs.custom_wallpaper.clear();
         }
         let bundle = BackupBundle {
-            version: "1.0.0".to_string(),
+            version: "1.1.0".to_string(),
             prefs: safe_prefs,
             bookmarks: self.state.bookmarks.clone(),
             episode_resume: self.state.episode_resume.clone(),
+            special_care_ups: self.state.special_care_ups.clone(),
+            skip_rules: self.state.skip_rules.clone(),
+            video_notes: self.state.video_notes.clone(),
         };
         serde_json::to_string_pretty(&bundle).map_err(|e| format!("序列化备份失败: {}", e))
     }
@@ -401,8 +526,109 @@ impl StateStore {
         for (k, v) in bundle.episode_resume {
             self.state.episode_resume.insert(k, v);
         }
+        if !bundle.special_care_ups.is_empty() {
+            self.state.special_care_ups = bundle.special_care_ups;
+        }
+        for (k, v) in bundle.skip_rules {
+            self.state.skip_rules.insert(k, v);
+        }
+        if !bundle.video_notes.is_empty() {
+            self.state.video_notes = bundle.video_notes;
+        }
         self.save();
         Ok(bundle.prefs)
+    }
+
+    pub fn data_root() -> PathBuf {
+        let base = dirs::data_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("BiliKino");
+        let _ = fs::create_dir_all(&base);
+        base
+    }
+
+    pub fn offline_cache_dir() -> PathBuf {
+        let dir = Self::data_root().join("offline_cache");
+        let _ = fs::create_dir_all(&dir);
+        dir
+    }
+
+    pub fn notes_img_dir() -> PathBuf {
+        let dir = Self::data_root().join("notes_img");
+        let _ = fs::create_dir_all(&dir);
+        dir
+    }
+
+    pub fn toggle_special_care(&mut self, mid: u64, name: String, face: String) -> bool {
+        if let Some(pos) = self.state.special_care_ups.iter().position(|u| u.mid == mid) {
+            self.state.special_care_ups.remove(pos);
+            self.save();
+            false
+        } else {
+            self.state.special_care_ups.insert(
+                0,
+                SpecialCareUp {
+                    mid,
+                    name,
+                    face,
+                    notify_live: true,
+                    notify_video: true,
+                    last_live_status: 0,
+                    last_room_id: 0,
+                    last_bvid: String::new(),
+                },
+            );
+            self.state.special_care_ups.truncate(50);
+            self.save();
+            true
+        }
+    }
+
+    pub fn save_skip_rule(&mut self, rule: SeriesSkipRule) {
+        if rule.skip_intro_sec == 0 && rule.skip_outro_sec == 0 {
+            self.state.skip_rules.remove(&rule.key);
+        } else {
+            self.state.skip_rules.insert(rule.key.clone(), rule);
+        }
+        self.save();
+    }
+
+    pub fn delete_skip_rule(&mut self, key: &str) {
+        self.state.skip_rules.remove(key);
+        self.save();
+    }
+
+    pub fn add_video_note(&mut self, note: VideoNote) {
+        self.state.video_notes.retain(|n| n.id != note.id);
+        self.state.video_notes.insert(0, note);
+        self.state.video_notes.truncate(500);
+        self.save();
+    }
+
+    pub fn delete_video_note(&mut self, id: &str) -> Option<VideoNote> {
+        if let Some(pos) = self.state.video_notes.iter().position(|n| n.id == id) {
+            let removed = self.state.video_notes.remove(pos);
+            self.save();
+            Some(removed)
+        } else {
+            None
+        }
+    }
+
+    pub fn upsert_offline_cache(&mut self, item: OfflineCacheItem) {
+        self.state.offline_caches.retain(|c| c.bvid != item.bvid);
+        self.state.offline_caches.insert(0, item);
+        self.save();
+    }
+
+    pub fn remove_offline_cache(&mut self, bvid: &str) -> Option<OfflineCacheItem> {
+        if let Some(pos) = self.state.offline_caches.iter().position(|c| c.bvid == bvid) {
+            let removed = self.state.offline_caches.remove(pos);
+            self.save();
+            Some(removed)
+        } else {
+            None
+        }
     }
 
     pub fn record_history(&mut self, item: LocalHistoryItem) {

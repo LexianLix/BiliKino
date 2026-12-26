@@ -10,6 +10,9 @@ import {
   Ban,
   ListPlus,
   ThumbsDown,
+  ExternalLink,
+  Layers,
+  FilterX,
 } from "lucide-react";
 import { toast } from "sonner";
 import {
@@ -139,6 +142,7 @@ function BewlyCard({
   rank,
   dynamicStyle,
   onPlay,
+  onOpenInTab,
   onOpenUp,
   onWatchLater,
   onAddToQueue,
@@ -149,6 +153,7 @@ function BewlyCard({
   rank?: number;
   dynamicStyle?: boolean;
   onPlay: () => void;
+  onOpenInTab?: () => void;
   onOpenUp?: () => void;
   onWatchLater: () => void;
   onAddToQueue?: () => void;
@@ -164,11 +169,19 @@ function BewlyCard({
 
   return (
     <article
-      onClick={onPlay}
+      onClick={(e) => {
+        if ((e.ctrlKey || e.metaKey) && onOpenInTab) {
+          e.preventDefault();
+          onOpenInTab();
+          return;
+        }
+        onPlay();
+      }}
       onAuxClick={(e) => {
         if (e.button === 1) {
           e.preventDefault();
-          onWatchLater();
+          if (onOpenInTab) onOpenInTab();
+          else onWatchLater();
         }
       }}
       onContextMenu={onContextMenu}
@@ -213,10 +226,10 @@ function BewlyCard({
         </div>
       )}
 
-      {/* Clean 16:9 Borderless Thumbnail (Follow-Mouse Scrub Preview) */}
+      {/* Clean 16:9 Large R-Corner Liquid Glass Media Frame (20px squircle + Follow-Mouse Scrub) */}
       <div
         onMouseMove={onMove}
-        className="relative aspect-[16/9] rounded-[12px] overflow-hidden"
+        className="lg-media-frame relative aspect-[16/9] rounded-[20px] overflow-hidden"
         style={{ background: "var(--skeleton)" }}
       >
         {video.cover && (
@@ -280,7 +293,7 @@ function BewlyCard({
         )}
 
         {/* Hover Quick Action Orbs */}
-        <div className="absolute top-2 right-2 flex items-center gap-1.5 opacity-0 group-hover:opacity-100 transition-opacity duration-150">
+        <div className="absolute top-2.5 right-2.5 flex items-center gap-1.5 opacity-0 group-hover:opacity-100 transition-opacity duration-150">
           {onAddToQueue && (
             <button
               onClick={(e) => {
@@ -288,8 +301,8 @@ function BewlyCard({
                 onAddToQueue();
               }}
               title="加入点菜待播队列"
-              className="w-7.5 h-7.5 rounded-lg flex items-center justify-center text-white pressable"
-              style={{ background: "rgba(18, 20, 26, 0.74)" }}
+              className="w-8 h-8 rounded-full flex items-center justify-center text-white pressable backdrop-blur-md"
+              style={{ background: "rgba(18, 20, 26, 0.68)" }}
             >
               <ListPlus size={14} strokeWidth={2} />
             </button>
@@ -301,8 +314,8 @@ function BewlyCard({
                 onQueueAudio();
               }}
               title="加入伴听电台队列"
-              className="w-7.5 h-7.5 rounded-lg flex items-center justify-center text-white pressable"
-              style={{ background: "rgba(18, 20, 26, 0.74)" }}
+              className="w-8 h-8 rounded-full flex items-center justify-center text-white pressable backdrop-blur-md"
+              style={{ background: "rgba(18, 20, 26, 0.68)" }}
             >
               <Headphones size={13.5} strokeWidth={2} />
             </button>
@@ -313,8 +326,8 @@ function BewlyCard({
               onWatchLater();
             }}
             title="稍后再看（同步 B站云端）"
-            className="w-7.5 h-7.5 rounded-lg flex items-center justify-center text-white pressable"
-            style={{ background: "rgba(18, 20, 26, 0.74)" }}
+            className="w-8 h-8 rounded-full flex items-center justify-center text-white pressable backdrop-blur-md"
+            style={{ background: "rgba(18, 20, 26, 0.68)" }}
           >
             <Clock size={13.5} strokeWidth={2} />
           </button>
@@ -323,8 +336,8 @@ function BewlyCard({
         {/* Minimal Bottom-Right Duration Pill ONLY */}
         {video.duration > 0 && (
           <span
-            className="pointer-events-none absolute bottom-2 right-2 px-1.5 py-0.5 rounded-[6px] text-[11px] font-medium text-white tabular"
-            style={{ background: "rgba(16, 18, 22, 0.68)" }}
+            className="pointer-events-none absolute bottom-2.5 right-2.5 px-2 py-0.5 rounded-full text-[11px] font-medium text-white tabular backdrop-blur-md"
+            style={{ background: "rgba(16, 18, 22, 0.64)" }}
           >
             {formatDuration(video.duration)}
           </span>
@@ -414,13 +427,17 @@ interface VideoWallProps {
   blockedUpMids?: number[];
   blockedKeywords?: string;
   minDuration?: number;
+  minViews?: number;
   onPlayVideo: (video: VideoCard) => void;
+  onOpenInTab?: (video: VideoCard) => void;
+  onPopoutVideo?: (video: VideoCard) => void;
   onOpenUpSpace?: (mid: number, fallbackName?: string) => void;
   onToggleWatchLater: (video: VideoCard) => void;
   onAddToQueue?: (video: VideoCard) => void;
   onDislikeVideo?: (video: VideoCard) => void;
   onQueueAudio?: (video: VideoCard) => void;
   onBlockUp?: (mid: number, name: string) => void;
+  onBlockKeyword?: (keyword: string) => void;
   onOpenHistory?: () => void;
   onRetry: () => void;
   onOpenLogin?: () => void;
@@ -441,13 +458,17 @@ export function VideoWall({
   blockedUpMids = [],
   blockedKeywords = "",
   minDuration = 0,
+  minViews = 0,
   onPlayVideo,
+  onOpenInTab,
+  onPopoutVideo,
   onOpenUpSpace,
   onToggleWatchLater,
   onAddToQueue,
   onDislikeVideo,
   onQueueAudio,
   onBlockUp,
+  onBlockKeyword,
   onOpenHistory,
   onRetry,
   onOpenLogin,
@@ -520,6 +541,9 @@ export function VideoWall({
       if (minDuration > 0 && v.duration > 0 && v.duration < minDuration) {
         return false;
       }
+      if (minViews > 0 && v.views > 0 && v.views < minViews) {
+        return false;
+      }
       if (midSet && v.owner_mid > 0 && midSet.has(v.owner_mid)) {
         return false;
       }
@@ -539,6 +563,7 @@ export function VideoWall({
     blockedUpMids,
     blockedKeywords,
     minDuration,
+    minViews,
   ]);
 
   // True Automatic Infinite Scroll: auto-load next batch 700px before hitting bottom
@@ -627,8 +652,8 @@ export function VideoWall({
 
   const openContextMenu = (e: React.MouseEvent, video: VideoCard) => {
     e.preventDefault();
-    const menuW = 204;
-    const menuH = 184;
+    const menuW = 228;
+    const menuH = 310;
     const x = Math.min(e.clientX, window.innerWidth - menuW - 12);
     const y = Math.min(e.clientY, window.innerHeight - menuH - 12);
     setCtxMenu({ x: Math.max(12, x), y: Math.max(12, y), video });
@@ -688,7 +713,7 @@ export function VideoWall({
                   className="video-tile group w-[220px] shrink-0 cursor-pointer select-none"
                 >
                   <div
-                    className="relative aspect-[16/9] rounded-[10px] overflow-hidden"
+                    className="lg-media-frame relative aspect-[16/9] rounded-[18px] overflow-hidden"
                     style={{ background: "var(--skeleton)" }}
                   >
                     {h.cover && (
@@ -785,7 +810,7 @@ export function VideoWall({
           {Array.from({ length: 15 }).map((_, i) => (
             <div key={i} className="space-y-2.5">
               <div
-                className="aspect-[16/9] rounded-[12px] animate-pulse"
+                className="aspect-[16/9] rounded-[20px] animate-pulse"
                 style={{ background: "var(--skeleton)" }}
               />
               <div className="flex gap-2.5">
@@ -823,6 +848,7 @@ export function VideoWall({
               rank={showRankNumbers ? idx : undefined}
               dynamicStyle={dynamicStyle}
               onPlay={() => onPlayVideo(v)}
+              onOpenInTab={onOpenInTab ? () => onOpenInTab(v) : undefined}
               onOpenUp={
                 onOpenUpSpace
                   ? () => onOpenUpSpace(v.owner_mid, v.owner_name)
@@ -859,13 +885,39 @@ export function VideoWall({
         </div>
       )}
 
-      {/* Floating Liquid Glass Right-Click Context Menu */}
+      {/* Floating Liquid Glass Large-R Right-Click Context Menu */}
       {ctxMenu && (
         <div
           onMouseDown={(e) => e.stopPropagation()}
           style={{ left: ctxMenu.x, top: ctxMenu.y }}
-          className="lg-popover fixed z-50 w-52 rounded-[16px] p-1.5 space-y-0.5 text-[12.5px]"
+          className="lg-popover fixed z-50 w-56 rounded-[22px] p-2 space-y-0.5 text-[12.5px]"
         >
+          {onOpenInTab && (
+            <button
+              onClick={() => {
+                const v = ctxMenu.video;
+                setCtxMenu(null);
+                onOpenInTab(v);
+              }}
+              className="w-full h-8.5 px-2.5 rounded-2xl flex items-center gap-2 text-left pressable hover:bg-[var(--surface-hover)]"
+            >
+              <Layers size={14} style={{ color: "var(--brand)" }} />
+              <span>在后台标签打开</span>
+            </button>
+          )}
+          {onPopoutVideo && (
+            <button
+              onClick={() => {
+                const v = ctxMenu.video;
+                setCtxMenu(null);
+                onPopoutVideo(v);
+              }}
+              className="w-full h-8.5 px-2.5 rounded-2xl flex items-center gap-2 text-left pressable hover:bg-[var(--surface-hover)]"
+            >
+              <ExternalLink size={14} style={{ color: "var(--brand)" }} />
+              <span>拆出独立玻璃小窗播放</span>
+            </button>
+          )}
           {ctxMenu.video.owner_mid > 0 && onOpenUpSpace && (
             <button
               onClick={() => {
@@ -873,7 +925,7 @@ export function VideoWall({
                 setCtxMenu(null);
                 onOpenUpSpace(v.owner_mid, v.owner_name);
               }}
-              className="w-full h-8.5 px-2.5 rounded-xl flex items-center gap-2 text-left pressable hover:bg-[var(--surface-hover)]"
+              className="w-full h-8.5 px-2.5 rounded-2xl flex items-center gap-2 text-left pressable hover:bg-[var(--surface-hover)]"
             >
               <UserRound size={14} style={{ color: "var(--brand)" }} />
               <span className="truncate">进入 UP 主空间</span>
@@ -886,7 +938,7 @@ export function VideoWall({
                 setCtxMenu(null);
                 onAddToQueue(v);
               }}
-              className="w-full h-8.5 px-2.5 rounded-xl flex items-center gap-2 text-left pressable hover:bg-[var(--surface-hover)]"
+              className="w-full h-8.5 px-2.5 rounded-2xl flex items-center gap-2 text-left pressable hover:bg-[var(--surface-hover)]"
             >
               <ListPlus size={14} style={{ color: "var(--brand)" }} />
               <span>加入点菜待播队列</span>
@@ -899,7 +951,7 @@ export function VideoWall({
                 setCtxMenu(null);
                 onQueueAudio(v);
               }}
-              className="w-full h-8.5 px-2.5 rounded-xl flex items-center gap-2 text-left pressable hover:bg-[var(--surface-hover)]"
+              className="w-full h-8.5 px-2.5 rounded-2xl flex items-center gap-2 text-left pressable hover:bg-[var(--surface-hover)]"
             >
               <Headphones size={14} style={{ color: "var(--fg-secondary)" }} />
               <span>加入伴听电台队列</span>
@@ -911,7 +963,7 @@ export function VideoWall({
               setCtxMenu(null);
               onToggleWatchLater(v);
             }}
-            className="w-full h-8.5 px-2.5 rounded-xl flex items-center gap-2 text-left pressable hover:bg-[var(--surface-hover)]"
+            className="w-full h-8.5 px-2.5 rounded-2xl flex items-center gap-2 text-left pressable hover:bg-[var(--surface-hover)]"
           >
             <Clock size={14} style={{ color: "var(--fg-secondary)" }} />
             <span>稍后再看（同步云端）</span>
@@ -925,7 +977,7 @@ export function VideoWall({
                 .then(() => toast.success(`已复制 ${bvid} 链接`))
                 .catch(() => toast.info(bvid));
             }}
-            className="w-full h-8.5 px-2.5 rounded-xl flex items-center gap-2 text-left pressable hover:bg-[var(--surface-hover)]"
+            className="w-full h-8.5 px-2.5 rounded-2xl flex items-center gap-2 text-left pressable hover:bg-[var(--surface-hover)]"
           >
             <Copy size={14} style={{ color: "var(--fg-secondary)" }} />
             <span>复制视频链接</span>
@@ -937,11 +989,30 @@ export function VideoWall({
                 setCtxMenu(null);
                 onDislikeVideo(v);
               }}
-              className="w-full h-8.5 px-2.5 rounded-xl flex items-center gap-2 text-left pressable hover:bg-[var(--surface-hover)]"
+              className="w-full h-8.5 px-2.5 rounded-2xl flex items-center gap-2 text-left pressable hover:bg-[var(--surface-hover)]"
               style={{ color: "var(--fg-secondary)" }}
             >
               <ThumbsDown size={13.5} />
               <span>不感兴趣（反馈 B站）</span>
+            </button>
+          )}
+          {onBlockKeyword && (
+            <button
+              onClick={() => {
+                const v = ctxMenu.video;
+                setCtxMenu(null);
+                const suggested = v.title.slice(0, 8).trim();
+                const kw = window.prompt(
+                  "输入要永久屏蔽的标题关键词（支持随时在设置中移除）：",
+                  suggested,
+                );
+                if (kw && kw.trim()) onBlockKeyword(kw.trim());
+              }}
+              className="w-full h-8.5 px-2.5 rounded-2xl flex items-center gap-2 text-left pressable hover:bg-[var(--surface-hover)]"
+              style={{ color: "var(--accent)" }}
+            >
+              <FilterX size={14} />
+              <span>屏蔽标题关键词…</span>
             </button>
           )}
           {ctxMenu.video.owner_mid > 0 && onBlockUp && (
@@ -951,7 +1022,7 @@ export function VideoWall({
                 setCtxMenu(null);
                 onBlockUp(v.owner_mid, v.owner_name);
               }}
-              className="w-full h-8.5 px-2.5 rounded-xl flex items-center gap-2 text-left pressable hover:bg-[var(--surface-hover)]"
+              className="w-full h-8.5 px-2.5 rounded-2xl flex items-center gap-2 text-left pressable hover:bg-[var(--surface-hover)]"
               style={{ color: "var(--accent)" }}
             >
               <Ban size={14} />

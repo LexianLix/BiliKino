@@ -13,6 +13,10 @@ import {
   UserMinus,
   Eraser,
   Music2,
+  HardDrive,
+  FolderOpen,
+  Wand2,
+  WifiOff,
 } from "lucide-react";
 import { toast } from "sonner";
 import {
@@ -20,6 +24,8 @@ import {
   type FavFolder,
   type FollowingTag,
   type LocalHistoryItem,
+  type OfflineCacheView,
+  type OfflinePlayBundle,
   type UpSearchItem,
   type VideoBookmark,
   type VideoCard,
@@ -29,23 +35,35 @@ import { formatDuration } from "../lib/format";
 export type LibrarySection =
   | "history"
   | "watch_later"
+  | "offline"
   | "bookmarks"
   | "following"
   | `fav:${number}`;
 
 interface LibraryViewProps {
-  initialSection?: "history" | "watch_later" | "fav" | "bookmarks";
+  initialSection?: "history" | "watch_later" | "offline" | "fav" | "bookmarks";
   refreshToken?: number;
   onPlayVideo: (video: VideoCard, initialTime?: number) => void;
+  onPlayOffline?: (bundle: OfflinePlayBundle) => void;
   onPlayPlaylist?: (title: string, items: VideoCard[], startIndex?: number) => void;
   onPlayAsMusicRoom?: (items: VideoCard[]) => void;
   onOpenUpSpace: (mid: number, fallbackName?: string) => void;
+}
+
+function formatSize(bytes: number): string {
+  if (!bytes || bytes <= 0) return "0 B";
+  if (bytes >= 1024 * 1024 * 1024)
+    return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  if (bytes >= 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+  return `${bytes} B`;
 }
 
 export function LibraryView({
   initialSection = "history",
   refreshToken = 0,
   onPlayVideo,
+  onPlayOffline,
   onPlayPlaylist,
   onPlayAsMusicRoom,
   onOpenUpSpace,
@@ -65,6 +83,9 @@ export function LibraryView({
     hasMore: false,
   });
   const [watchLater, setWatchLater] = useState<LocalHistoryItem[]>([]);
+  const [offlineItems, setOfflineItems] = useState<OfflineCacheView[]>([]);
+  const [hasFfmpeg, setHasFfmpeg] = useState(false);
+  const [muxingBvid, setMuxingBvid] = useState<string | null>(null);
   const [bookmarks, setBookmarks] = useState<VideoBookmark[]>([]);
   const [followings, setFollowings] = useState<UpSearchItem[]>([]);
   const [followingTags, setFollowingTags] = useState<FollowingTag[]>([]);
@@ -91,10 +112,22 @@ export function LibraryView({
       .getFollowingTags()
       .then((tags) => setFollowingTags(tags))
       .catch(() => {});
+    api
+      .listOfflineCaches()
+      .then((list) => setOfflineItems(list))
+      .catch(() => {});
+    api
+      .checkFfmpegAvailable()
+      .then((ok) => setHasFfmpeg(ok))
+      .catch(() => {});
   }, [initialSection, refreshToken]);
 
   useEffect(() => {
-    if (initialSection === "history" || initialSection === "watch_later") {
+    if (
+      initialSection === "history" ||
+      initialSection === "watch_later" ||
+      initialSection === "offline"
+    ) {
       setSection(initialSection);
     } else if (initialSection === "fav" && folders.length > 0) {
       setSection(`fav:${folders[0].id}`);
@@ -131,6 +164,18 @@ export function LibraryView({
                     w.owner_name.toLowerCase().includes(kw),
                 )
               : b.watch_later,
+          );
+        } else if (section === "offline") {
+          const list = await api.listOfflineCaches();
+          const kw = keyword.trim().toLowerCase();
+          setOfflineItems(
+            kw
+              ? list.filter(
+                  (c) =>
+                    c.item.title.toLowerCase().includes(kw) ||
+                    c.item.owner.toLowerCase().includes(kw),
+                )
+              : list,
           );
         } else if (section === "bookmarks") {
           const list = await api.getBookmarks();
@@ -263,11 +308,56 @@ export function LibraryView({
       ? "观看历史"
       : section === "watch_later"
         ? "稍后再看（云端同步）"
-        : section === "bookmarks"
-          ? "视频时间戳书签"
-          : section === "following"
-            ? "我的关注 UP 主"
-            : folders.find((f) => `fav:${f.id}` === section)?.title || "收藏夹";
+        : section === "offline"
+          ? "离线缓存片库"
+          : section === "bookmarks"
+            ? "视频时间戳书签"
+            : section === "following"
+              ? "我的关注 UP 主"
+              : folders.find((f) => `fav:${f.id}` === section)?.title || "收藏夹";
+
+  const handleOpenOffline = async (bvid: string) => {
+    try {
+      const bundle = await api.getOfflinePlayBundle(bvid);
+      if (onPlayOffline) {
+        onPlayOffline(bundle);
+      } else {
+        toast.info("当前模式不支持离线播放");
+      }
+    } catch (e) {
+      toast.error(String(e));
+    }
+  };
+
+  const handleDeleteOffline = async (bvid: string) => {
+    try {
+      await api.deleteOfflineCache(bvid);
+      setOfflineItems((prev) => prev.filter((x) => x.item.bvid !== bvid));
+      toast.success("已清理该离线缓存");
+    } catch (e) {
+      toast.error(String(e));
+    }
+  };
+
+  const handleMuxOffline = async (bvid: string) => {
+    setMuxingBvid(bvid);
+    try {
+      const updated = await api.muxOfflineCache(bvid);
+      setOfflineItems((prev) =>
+        prev.map((x) => (x.item.bvid === bvid ? updated : x)),
+      );
+      toast.success("音画无损合流 MP4 完成！");
+    } catch (e) {
+      toast.error(String(e));
+    } finally {
+      setMuxingBvid(null);
+    }
+  };
+
+  const totalOfflineBytes = offlineItems.reduce(
+    (sum, x) => sum + (x.item.size_bytes || 0),
+    0,
+  );
 
   const hasAutoMore =
     (section === "history" && historyCursor.hasMore) ||
@@ -318,8 +408,8 @@ export function LibraryView({
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-[232px_1fr] gap-6 pb-16 items-start">
-      {/* Left Floating Liquid Glass Master Rail (clean sticky offset inside main!) */}
-      <aside className="lg-rail rounded-[20px] p-3 space-y-3.5 lg:sticky lg:top-2">
+      {/* Left Floating Liquid Glass Large-R Master Rail */}
+      <aside className="lg-rail rounded-[24px] p-3.5 space-y-3.5 lg:sticky lg:top-2">
         <div className="space-y-1">
           <div
             className="px-3 py-1 text-[11px] font-semibold"
@@ -331,6 +421,7 @@ export function LibraryView({
             [
               ["history", "观看历史", History],
               ["watch_later", "稍后再看", Clock],
+              ["offline", `离线缓存${offlineItems.length > 0 ? ` (${offlineItems.length})` : ""}`, HardDrive],
               ["bookmarks", "视频书签", Bookmark],
               ["following", "我的关注", Users],
             ] as [LibrarySection, string, typeof History][]
@@ -343,7 +434,7 @@ export function LibraryView({
                   setKeyword("");
                   setSection(id);
                 }}
-                className={`relative z-10 w-full h-9.5 px-3 rounded-xl flex items-center gap-2.5 text-[13px] pressable ${
+                className={`relative z-10 w-full h-9.5 px-3 rounded-2xl flex items-center gap-2.5 text-[13px] pressable ${
                   active ? "lg-lens" : "hover:bg-[var(--surface-hover)]"
                 }`}
                 style={{
@@ -352,7 +443,7 @@ export function LibraryView({
                 }}
               >
                 <Icon size={15} />
-                <span>{label}</span>
+                <span className="truncate">{label}</span>
               </button>
             );
           })}
@@ -470,6 +561,25 @@ export function LibraryView({
                 <span>音乐房听歌</span>
               </button>
             )}
+            {section === "offline" && (
+              <div className="flex items-center gap-2">
+                <span
+                  className="lg-surface h-8 px-3 rounded-full text-[11.5px] font-mono tabular flex items-center gap-1.5"
+                  style={{ color: "var(--fg-secondary)" }}
+                >
+                  <WifiOff size={12} style={{ color: "var(--brand)" }} />
+                  共 {formatSize(totalOfflineBytes)} ·{" "}
+                  {hasFfmpeg ? "FFmpeg 无损合流就绪" : "双轨同步播放模式"}
+                </span>
+                <button
+                  onClick={() => api.openOfflineCacheFolder().catch(() => {})}
+                  className="lg-surface h-8 px-3 rounded-full text-[12px] font-medium flex items-center gap-1.5 pressable"
+                  style={{ color: "var(--fg-secondary)" }}
+                >
+                  <FolderOpen size={12.5} /> 打开缓存目录
+                </button>
+              </div>
+            )}
             {section === "watch_later" && watchLater.length > 0 && (
               <button
                 onClick={handleClearWatched}
@@ -514,11 +624,117 @@ export function LibraryView({
             {Array.from({ length: 8 }).map((_, i) => (
               <div
                 key={i}
-                className="aspect-[16/9] rounded-[12px] animate-pulse"
+                className="aspect-[16/9] rounded-[20px] animate-pulse"
                 style={{ background: "var(--skeleton)" }}
               />
             ))}
           </div>
+        ) : section === "offline" ? (
+          offlineItems.length === 0 ? (
+            <div className="lg-surface rounded-[26px] py-20 px-6 text-center space-y-2.5">
+              <div
+                className="w-12 h-12 mx-auto rounded-2xl flex items-center justify-center"
+                style={{ background: "var(--brand-soft)", color: "var(--brand)" }}
+              >
+                <HardDrive size={22} />
+              </div>
+              <div className="text-[14.5px] font-semibold">
+                暂无离线缓存视频
+              </div>
+              <p
+                className="text-[12.5px] max-w-md mx-auto leading-relaxed"
+                style={{ color: "var(--fg-muted)" }}
+              >
+                在影院播放器点击「离线缓存」，会自动打包高清画质、全量弹幕与字幕到本地；若本机已装 FFmpeg 会自动无损合流标准 MP4，坐高铁或断网也能丝滑看片。
+              </p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-x-5 gap-y-6">
+              {offlineItems.map((c) => (
+                <article
+                  key={c.item.bvid}
+                  onClick={() => handleOpenOffline(c.item.bvid)}
+                  className="video-tile group cursor-pointer select-none"
+                >
+                  <div
+                    className="lg-media-frame relative aspect-[16/9] rounded-[20px] overflow-hidden"
+                    style={{ background: "var(--skeleton)" }}
+                  >
+                    {c.cover_url && (
+                      <img
+                        src={c.cover_url}
+                        alt={c.item.title}
+                        loading="lazy"
+                        className="w-full h-full object-cover transition-transform duration-300 ease-out group-hover:scale-[1.03]"
+                      />
+                    )}
+                    <span
+                      className="absolute top-2.5 left-2.5 px-2 py-0.5 rounded-full text-[10.5px] font-semibold text-white backdrop-blur-md"
+                      style={{
+                        background: c.item.muxed_mp4
+                          ? "rgba(16, 185, 129, 0.82)"
+                          : "rgba(0, 174, 236, 0.82)",
+                      }}
+                    >
+                      {c.item.muxed_mp4 ? "MP4 无损合流" : "双轨离线"}
+                    </span>
+                    <div className="absolute top-2.5 right-2.5 flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+                      {!c.item.muxed_mp4 && hasFfmpeg && (
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleMuxOffline(c.item.bvid);
+                          }}
+                          disabled={muxingBvid === c.item.bvid}
+                          title="使用 FFmpeg 无损合并为单文件 MP4"
+                          className="w-7.5 h-7.5 rounded-full flex items-center justify-center text-white pressable backdrop-blur-md"
+                          style={{ background: "rgba(0, 174, 236, 0.85)" }}
+                        >
+                          <Wand2
+                            size={13}
+                            className={
+                              muxingBvid === c.item.bvid ? "animate-spin" : ""
+                            }
+                          />
+                        </button>
+                      )}
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleDeleteOffline(c.item.bvid);
+                        }}
+                        title="删除离线缓存"
+                        className="w-7.5 h-7.5 rounded-full flex items-center justify-center text-white pressable backdrop-blur-md"
+                        style={{ background: "rgba(18, 20, 26, 0.78)" }}
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    </div>
+                    <span
+                      className="absolute bottom-2.5 right-2.5 px-2 py-0.5 rounded-full text-[10.5px] text-white tabular backdrop-blur-md"
+                      style={{ background: "rgba(16, 18, 22, 0.68)" }}
+                    >
+                      {formatSize(c.item.size_bytes)}
+                      {c.item.duration > 0
+                        ? ` · ${formatDuration(c.item.duration)}`
+                        : ""}
+                    </span>
+                  </div>
+                  <h3 className="mt-2.5 text-[13px] font-semibold line-clamp-2 leading-snug group-hover:text-[var(--brand)] transition-colors">
+                    {c.item.title}
+                  </h3>
+                  <div
+                    className="mt-1 text-[11.5px] flex items-center gap-1.5"
+                    style={{ color: "var(--fg-muted)" }}
+                  >
+                    <span className="truncate">{c.item.owner}</span>
+                    {c.item.danmaku_file && <span>· 含弹幕</span>}
+                    {c.item.subtitle_file && <span>· 含字幕</span>}
+                  </div>
+                </article>
+              ))}
+            </div>
+          )
         ) : section === "bookmarks" ? (
           bookmarks.length === 0 ? (
             <div
@@ -836,7 +1052,7 @@ export function LibraryView({
                   className="video-tile group cursor-pointer select-none"
                 >
                   <div
-                    className="relative aspect-[16/9] rounded-[12px] overflow-hidden"
+                    className="lg-media-frame relative aspect-[16/9] rounded-[20px] overflow-hidden"
                     style={{ background: "var(--skeleton)" }}
                   >
                     {v.cover && (

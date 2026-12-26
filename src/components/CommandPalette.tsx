@@ -250,7 +250,7 @@ export function CommandPalette({
             exit={{ opacity: 0, scale: 0.97, y: -6 }}
             transition={{ duration: 0.18, ease: [0.23, 1, 0.32, 1] }}
             onClick={(e) => e.stopPropagation()}
-            className="lg-modal w-full max-w-[560px] rounded-[22px] overflow-hidden"
+            className="lg-modal w-full max-w-[560px] rounded-[28px] overflow-hidden"
           >
             <div
               className="h-13 px-4 flex items-center gap-3"

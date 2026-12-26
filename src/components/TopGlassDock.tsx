@@ -28,6 +28,8 @@ import {
   ListVideo,
   Command,
   UserPlus,
+  ExternalLink,
+  BellRing,
 } from "lucide-react";
 import {
   api,
@@ -88,6 +90,14 @@ function saveRecent(kw: string) {
   }
 }
 
+export interface VideoTabItem {
+  id: string;
+  bvid: string;
+  title: string;
+  cover: string;
+  active: boolean;
+}
+
 interface TopGlassDockProps {
   activeTab: NavTab;
   onSelectTab: (tab: NavTab) => void;
@@ -97,6 +107,13 @@ interface TopGlassDockProps {
   contextLabel?: string;
   canGoBack: boolean;
   onGoBack: () => void;
+  videoTabs?: VideoTabItem[];
+  onSwitchVideoTab?: (id: string) => void;
+  onCloseVideoTab?: (id: string) => void;
+  onPopoutVideoTab?: (id: string) => void;
+  specialCareCount?: number;
+  hasUpdate?: boolean;
+  onOpenUpdate?: () => void;
   searchQuery: string;
   onSubmitSearch: (kw: string) => void;
   searchInputRef?: React.RefObject<HTMLInputElement | null>;
@@ -135,7 +152,7 @@ function formatBytes(n: number): string {
  * ZERO bottom gray border line, ZERO duplicated right-side navigation!
  */
 export function TopGlassDock({
-  activeTab,
+  activeTab: _activeTab,
   onSelectTab,
   zenMode,
   onToggleZenMode,
@@ -143,6 +160,13 @@ export function TopGlassDock({
   contextLabel,
   canGoBack,
   onGoBack,
+  videoTabs = [],
+  onSwitchVideoTab,
+  onCloseVideoTab,
+  onPopoutVideoTab,
+  specialCareCount = 0,
+  hasUpdate = false,
+  onOpenUpdate,
   searchQuery,
   onSubmitSearch,
   searchInputRef,
@@ -180,7 +204,9 @@ export function TopGlassDock({
 
   const searchBoxRef = useRef<HTMLDivElement | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
-  const navTabs = zenMode ? ZEN_TABS : ALL_TABS;
+  void _activeTab;
+  void ALL_TABS;
+  void ZEN_TABS;
   const unreadCount =
     (messages?.unread_reply || 0) +
     (messages?.unread_like || 0) +
@@ -262,13 +288,13 @@ export function TopGlassDock({
         data-tauri-drag-region
         className="h-[66px] px-4 md:px-6 flex items-center justify-between gap-2.5 pointer-events-auto"
       >
-        {/* LEFT FLOATING LIQUID GLASS CAPSULE: Brand or Back Orb + Context Pill */}
+        {/* LEFT FLOATING LIQUID GLASS CAPSULE: Brand / Back Orb + Multi-Tab Video Strip */}
         <div
           data-tauri-drag-region
-          className="flex items-center justify-start gap-2 min-w-0 shrink-0"
+          className="flex items-center justify-start gap-2 min-w-0 flex-1 overflow-hidden"
         >
           {canGoBack ? (
-            <div className="flex items-center gap-2 min-w-0">
+            <div className="flex items-center gap-2 min-w-0 shrink-0">
               <button
                 onClick={onGoBack}
                 title="返回"
@@ -281,7 +307,7 @@ export function TopGlassDock({
                   className="relative z-10"
                 />
               </button>
-              {contextLabel && (
+              {contextLabel && videoTabs.length <= 1 && (
                 <div className="lg-capsule h-10 px-4 rounded-full flex items-center max-w-[260px] min-w-0">
                   <span className="relative z-10 text-[13px] font-semibold truncate">
                     {contextLabel}
@@ -303,56 +329,75 @@ export function TopGlassDock({
               </span>
             </button>
           )}
-        </div>
 
-        {/* CENTER FLOATING LIQUID GLASS NAVIGATION CAPSULE (Collision-proof spacing!) */}
-        {!inPlayer ? (
-          <nav
-            aria-label="主导航"
-            className="lg-capsule h-10.5 p-1 rounded-full flex items-center gap-0.5 shrink-0"
-          >
-            {navTabs.map(({ id, label }) => {
-              const active = !canGoBack && activeTab === id;
-              return (
-                <button
-                  key={id}
-                  onClick={() => onSelectTab(id)}
-                  className="relative z-10 h-8.5 px-3 xl:px-3.5 rounded-full text-[13px] pressable whitespace-nowrap"
-                  style={{
-                    color: active
-                      ? "var(--surface-active-fg)"
-                      : "var(--fg-secondary)",
-                    fontWeight: active ? 600 : 500,
+          {/* Multi-Tab Video Pill Strip (middle-click / Ctrl+Click opens background tabs!) */}
+          {videoTabs.length > 0 && onSwitchVideoTab && onCloseVideoTab && (
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar min-w-0 py-1">
+              {videoTabs.map((vt) => (
+                <div
+                  key={vt.id}
+                  onClick={() => onSwitchVideoTab(vt.id)}
+                  onAuxClick={(e) => {
+                    if (e.button === 1) {
+                      e.preventDefault();
+                      onCloseVideoTab(vt.id);
+                    }
                   }}
+                  title={`${vt.title}（点击切换，中键关闭）`}
+                  className={`h-9 pl-2 pr-1.5 rounded-full flex items-center gap-1.5 cursor-pointer shrink-0 max-w-[172px] transition-all ${
+                    vt.active ? "lg-lens" : "lg-capsule opacity-85 hover:opacity-100"
+                  }`}
                 >
-                  {active && (
-                    <motion.span
-                      layoutId="nav-glass-pill"
-                      transition={{
-                        type: "spring",
-                        stiffness: 500,
-                        damping: 35,
-                        mass: 0.65,
-                      }}
-                      className="lg-lens absolute inset-0 rounded-full"
+                  {vt.cover ? (
+                    <img
+                      src={vt.cover}
+                      alt=""
+                      className="relative z-10 w-5 h-5 rounded-full object-cover shrink-0"
+                    />
+                  ) : (
+                    <span
+                      className="relative z-10 w-2 h-2 rounded-full shrink-0"
+                      style={{ background: "var(--brand)" }}
                     />
                   )}
-                  <span className="relative z-10">{label}</span>
-                </button>
-              );
-            })}
-          </nav>
-        ) : (
-          <div data-tauri-drag-region className="h-10 flex-1 min-w-4" />
-        )}
+                  <span className="relative z-10 text-[12px] font-medium truncate">
+                    {vt.title}
+                  </span>
+                  {onPopoutVideoTab && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onPopoutVideoTab(vt.id);
+                      }}
+                      title="拆出为独立液态玻璃小窗"
+                      className="relative z-10 w-5 h-5 rounded-full flex items-center justify-center hover:bg-[var(--surface-hover)] shrink-0"
+                      style={{ color: "var(--fg-muted)" }}
+                    >
+                      <ExternalLink size={10.5} />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onCloseVideoTab(vt.id);
+                    }}
+                    title="关闭标签"
+                    className="relative z-10 w-5 h-5 rounded-full flex items-center justify-center hover:bg-[var(--surface-hover)] shrink-0"
+                    style={{ color: "var(--fg-muted)" }}
+                  >
+                    <X size={11} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
 
-        {/* RIGHT FLOATING LIQUID GLASS CAPSULES: Direct Search Pill + Utility Pill + Window Controls Pill */}
-        <div
-          data-tauri-drag-region
-          className="flex items-center justify-end gap-2 shrink-0"
-        >
-          {/* Floating Liquid Glass Search Pill (expands smoothly on focus without colliding with nav) */}
-          <div ref={searchBoxRef} className="relative">
+        {/* CENTER AIRY FLOATING LIQUID GLASS SEARCH PILL (Now spacious since Main Nav is a Floating Dock!) */}
+        {!inPlayer ? (
+          <div ref={searchBoxRef} className="relative shrink-0">
             <form
               onSubmit={(e) => {
                 e.preventDefault();
@@ -362,13 +407,13 @@ export function TopGlassDock({
                   commitSearch(term);
                 }
               }}
-              className="lg-capsule h-10 px-3 rounded-full flex items-center gap-1.5 transition-[width] duration-200 ease-out"
+              className="lg-capsule h-10.5 px-4 rounded-full flex items-center gap-2 transition-[width] duration-200 ease-out"
               style={{
-                width: searchFocused ? "216px" : "148px",
+                width: searchFocused ? "360px" : "268px",
               }}
             >
               <Search
-                size={14}
+                size={14.5}
                 strokeWidth={2.1}
                 className="relative z-10 shrink-0"
                 style={{
@@ -397,8 +442,8 @@ export function TopGlassDock({
                     searchInputRef?.current?.blur();
                   }
                 }}
-                placeholder="搜索 / BV 链接"
-                className="relative z-10 flex-1 bg-transparent outline-none text-[12.5px] min-w-0"
+                placeholder="搜索视频 / UP 主 / 番剧 / BV 链接"
+                className="relative z-10 flex-1 bg-transparent outline-none text-[13px] min-w-0"
                 style={{ color: "var(--fg)" }}
               />
               {term && (
@@ -408,10 +453,10 @@ export function TopGlassDock({
                     setTerm("");
                     searchInputRef?.current?.focus();
                   }}
-                  className="relative z-10 w-4.5 h-4.5 rounded-full flex items-center justify-center hover:bg-[var(--surface-hover)] shrink-0"
+                  className="relative z-10 w-5 h-5 rounded-full flex items-center justify-center hover:bg-[var(--surface-hover)] shrink-0"
                   style={{ color: "var(--fg-muted)" }}
                 >
-                  <X size={11.5} />
+                  <X size={12} />
                 </button>
               )}
             </form>
@@ -419,7 +464,7 @@ export function TopGlassDock({
             {/* Live Search Suggestions + Bilibili Real-Time Hot Search Top 10 Glass Dropdown */}
             {searchFocused &&
               (dropdownList.length > 0 || hotSearch.length > 0 || term.trim()) && (
-                <div className="lg-popover absolute right-0 top-[calc(100%+8px)] w-[316px] rounded-[18px] p-2.5 z-50 space-y-1 max-h-96 overflow-y-auto kino-scroll">
+                <div className="lg-popover absolute left-1/2 -translate-x-1/2 top-[calc(100%+10px)] w-[360px] rounded-[24px] p-3 z-50 space-y-1 max-h-96 overflow-y-auto kino-scroll">
                   {!term.trim() && recent.length > 0 && (
                     <div
                       className="flex items-center justify-between px-2.5 py-1 text-[11px] font-medium"
@@ -449,7 +494,7 @@ export function TopGlassDock({
                           e.preventDefault();
                           commitSearch(item);
                         }}
-                        className="w-full px-3 py-1.5 rounded-xl flex items-center justify-between gap-2 text-left text-[12.5px]"
+                        className="w-full px-3 py-1.5 rounded-2xl flex items-center justify-between gap-2 text-left text-[12.5px]"
                         style={{
                           background: active ? "var(--surface-hover)" : "transparent",
                           color: "var(--fg)",
@@ -491,7 +536,7 @@ export function TopGlassDock({
                             e.preventDefault();
                             commitSearch(h.keyword);
                           }}
-                          className="w-full px-2.5 py-1.5 rounded-xl flex items-center gap-2 text-left text-[12.5px] hover:bg-[var(--surface-hover)]"
+                          className="w-full px-2.5 py-1.5 rounded-2xl flex items-center gap-2 text-left text-[12.5px] hover:bg-[var(--surface-hover)]"
                         >
                           <span
                             className="w-4 text-center font-mono text-[11px] font-bold shrink-0"
@@ -510,6 +555,36 @@ export function TopGlassDock({
                 </div>
               )}
           </div>
+        ) : (
+          <div data-tauri-drag-region className="h-10 flex-1 min-w-4" />
+        )}
+
+        {/* RIGHT FLOATING LIQUID GLASS CAPSULES: Update Pill + Utility Pill + Window Controls Pill */}
+        <div
+          data-tauri-drag-region
+          className="flex items-center justify-end gap-2 shrink-0 flex-1"
+        >
+          {hasUpdate && onOpenUpdate && (
+            <button
+              onClick={onOpenUpdate}
+              title="发现 BiliKino 新版本"
+              className="lg-accent-btn h-9 px-3 rounded-full flex items-center gap-1.5 text-[12px] font-semibold pressable shrink-0"
+            >
+              <BellRing size={13} />
+              <span>有新版</span>
+            </button>
+          )}
+          {specialCareCount > 0 && (
+            <button
+              onClick={onOpenSettings}
+              title={`特别关心雷达正在守望 ${specialCareCount} 位 UP 主`}
+              className="lg-capsule h-9 px-2.5 rounded-full hidden lg:flex items-center gap-1.5 text-[11.5px] font-medium pressable shrink-0"
+              style={{ color: "var(--fg-secondary)" }}
+            >
+              <span className="relative z-10 w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+              <span className="relative z-10 tabular">雷达 {specialCareCount}</span>
+            </button>
+          )}
 
           {/* Floating Liquid Glass Utility Capsule + Sibling Popovers (Zero nested backdrop-filter!) */}
           <div ref={popoverRef} className="relative shrink-0">
