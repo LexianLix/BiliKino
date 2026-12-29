@@ -460,6 +460,134 @@ export interface UpdateCheckResult {
   mirror_portable_url: string;
 }
 
+export interface EmoteItem {
+  text: string;
+  url: string;
+}
+
+export interface EmotePackage {
+  id: number;
+  text: string;
+  url: string;
+  emotes: EmoteItem[];
+}
+
+export interface WhisperSession {
+  talker_id: number;
+  session_type: number;
+  uname: string;
+  face: string;
+  unread_count: number;
+  last_msg: string;
+  last_ts: number;
+}
+
+export interface WhisperMessage {
+  msg_key: string;
+  sender_uid: number;
+  receiver_id: number;
+  msg_type: number;
+  content: string;
+  image_url: string;
+  timestamp: number;
+  is_self: boolean;
+}
+
+export interface TranslatedCue {
+  from: number;
+  to: number;
+  original: string;
+  translated: string;
+}
+
+export interface DailyHeatPoint {
+  date: string;
+  minutes: number;
+  count: number;
+}
+
+export interface TopUpStat {
+  mid: number;
+  name: string;
+  minutes: number;
+  count: number;
+}
+
+export interface TopTagStat {
+  tag: string;
+  minutes: number;
+  count: number;
+}
+
+export interface WatchAnalyticsSummary {
+  today_minutes: number;
+  week_minutes: number;
+  month_minutes: number;
+  total_minutes: number;
+  total_videos: number;
+  streak_days: number;
+  hourly_minutes: number[];
+  heatmap: DailyHeatPoint[];
+  top_ups: TopUpStat[];
+  top_tags: TopTagStat[];
+}
+
+export interface LiveRecordTickEvent {
+  room_id: number;
+  recording: boolean;
+  duration_sec: number;
+  size_bytes: number;
+}
+
+export interface LiveRecordResult {
+  file_path: string;
+  size_bytes: number;
+  duration_sec: number;
+  remuxed_mp4: boolean;
+}
+
+export interface LiveRecorderStatus {
+  recording: boolean;
+  record_duration_sec: number;
+  record_bytes: number;
+  replay_enabled: boolean;
+  replay_buffered_sec: number;
+  replay_bytes: number;
+}
+
+export interface DanmakuMaskIndex {
+  available: boolean;
+  cid: number;
+  fps: number;
+  segment_count: number;
+  segment_times: number[];
+}
+
+export interface DanmakuMaskFrame {
+  time_ms: number;
+  svg: string;
+}
+
+export interface ExternalPlayersInfo {
+  mpv_path: string;
+  potplayer_path: string;
+  custom_path: string;
+}
+
+export interface AiChatMessage {
+  role: "user" | "assistant";
+  content: string;
+}
+
+export interface UpdateDownloadProgress {
+  pct: number;
+  downloaded: number;
+  total: number;
+  stage: string;
+  done: boolean;
+  error: string;
+}
+
 export interface UserProfile {
   logged_in: boolean;
   mid: number;
@@ -581,6 +709,18 @@ export interface UserPreferences {
   video_saturate: number;
   auto_check_update: boolean;
   update_mirror: boolean;
+  boss_key_enabled: boolean;
+  boss_key_shortcut: string;
+  media_hotkeys_enabled: boolean;
+  hover_video_preview: boolean;
+  bilingual_subtitle: boolean;
+  subtitle_target_lang: string;
+  auto_cdn_failover: boolean;
+  launch_at_startup: boolean;
+  protocol_handler_enabled: boolean;
+  danmaku_smart_mask?: boolean;
+  preferred_external_player?: "mpv" | "potplayer" | "custom";
+  external_player_path?: string;
 }
 
 export const DEFAULT_PREFS: UserPreferences = {
@@ -638,6 +778,18 @@ export const DEFAULT_PREFS: UserPreferences = {
   video_saturate: 1.0,
   auto_check_update: true,
   update_mirror: false,
+  boss_key_enabled: true,
+  boss_key_shortcut: "Alt+Q",
+  media_hotkeys_enabled: true,
+  hover_video_preview: true,
+  bilingual_subtitle: false,
+  subtitle_target_lang: "zh-CN",
+  auto_cdn_failover: true,
+  launch_at_startup: false,
+  protocol_handler_enabled: false,
+  danmaku_smart_mask: true,
+  preferred_external_player: "mpv",
+  external_player_path: "",
 };
 
 export function probeCodecSupport(): { allowAv1: boolean; allowHevc: boolean } {
@@ -699,6 +851,7 @@ export const api = {
     qn = 80,
     allowAv1 = false,
     allowHevc = false,
+    cdnOffset = 0,
   ) =>
     invoke<PlayInfo>("get_pgc_play_info", {
       epId,
@@ -706,6 +859,7 @@ export const api = {
       qn,
       allowAv1,
       allowHevc,
+      cdnOffset,
     }),
   actionFollowBangumi: (seasonId: number, follow: boolean) =>
     invoke<string>("action_follow_bangumi", { seasonId, follow }),
@@ -782,6 +936,7 @@ export const api = {
     qn = 80,
     allowAv1 = false,
     allowHevc = false,
+    cdnOffset = 0,
   ) =>
     invoke<PlayInfo>("get_play_info", {
       bvid,
@@ -789,6 +944,7 @@ export const api = {
       qn,
       allowAv1,
       allowHevc,
+      cdnOffset,
     }),
   getVideoshot: (bvid: string, cid: number) =>
     invoke<VideoshotData | null>("get_videoshot", { bvid, cid }),
@@ -1011,5 +1167,103 @@ export const api = {
       targetId,
       title,
       initialTime: initialTime ?? null,
+    }),
+  // v1.2.0 Flagship APIs
+  getDanmakuHistoryDates: (cid: number, month: string) =>
+    invoke<string[]>("get_danmaku_history_dates", { cid, month }),
+  getDanmakuHistory: (cid: number, date: string) =>
+    invoke<DanmakuItem[]>("get_danmaku_history", { cid, date }),
+  getReplyEmotes: () => invoke<EmotePackage[]>("get_reply_emotes"),
+  getWhisperSessions: () => invoke<WhisperSession[]>("get_whisper_sessions"),
+  getWhisperMessages: (talkerId: number, sessionType = 1) =>
+    invoke<WhisperMessage[]>("get_whisper_messages", { talkerId, sessionType }),
+  sendWhisperMessage: (receiverId: number, content: string) =>
+    invoke<string>("send_whisper_message", { receiverId, content }),
+  translateSubtitles: (
+    bvid: string,
+    cid: number,
+    cues: SubtitleCue[],
+    targetLang = "zh-CN",
+  ) =>
+    invoke<TranslatedCue[]>("translate_subtitles", {
+      bvid,
+      cid,
+      cues,
+      targetLang,
+    }),
+  recordWatchSession: (params: {
+    bvid: string;
+    title: string;
+    upMid: number;
+    upName: string;
+    tag: string;
+    durationSec: number;
+  }) => invoke<void>("record_watch_session", params),
+  getWatchAnalytics: () => invoke<WatchAnalyticsSummary>("get_watch_analytics"),
+  getHoverPreviewUrl: (bvid: string, cid: number) =>
+    invoke<string>("get_hover_preview_url", { bvid, cid }),
+  startLiveRecord: (roomId: number, title: string, streamUrl: string) =>
+    invoke<string>("start_live_record", { roomId, title, streamUrl }),
+  stopLiveRecord: (roomId: number) =>
+    invoke<LiveRecordResult>("stop_live_record", { roomId }),
+  getLiveRecorderStatus: (roomId: number) =>
+    invoke<LiveRecorderStatus>("get_live_recorder_status", { roomId }),
+  startLiveReplayBuffer: (roomId: number, streamUrl: string) =>
+    invoke<void>("start_live_replay_buffer", { roomId, streamUrl }),
+  stopLiveReplayBuffer: (roomId: number) =>
+    invoke<void>("stop_live_replay_buffer", { roomId }),
+  saveLiveReplayClip: (
+    roomId: number,
+    title: string,
+    copyToClipboard = true,
+  ) =>
+    invoke<LiveRecordResult>("save_live_replay_clip", {
+      roomId,
+      title,
+      copyToClipboard,
+    }),
+  setAutostartEnabled: (enable: boolean) =>
+    invoke<boolean>("set_autostart_enabled", { enable }),
+  setProtocolHandlerEnabled: (enable: boolean) =>
+    invoke<boolean>("set_protocol_handler_enabled", { enable }),
+  consumeStartupDeepLink: () =>
+    invoke<string | null>("consume_startup_deep_link"),
+  triggerBossKeyNow: () => invoke<void>("trigger_boss_key_now"),
+  // v1.3.0 Flagship APIs
+  initDanmakuMask: (bvid: string, cid: number) =>
+    invoke<DanmakuMaskIndex>("init_danmaku_mask", { bvid, cid }),
+  getDanmakuMaskSegment: (cid: number, segIdx: number) =>
+    invoke<DanmakuMaskFrame[]>("get_danmaku_mask_segment", { cid, segIdx }),
+  getExternalPlayers: () =>
+    invoke<ExternalPlayersInfo>("get_external_players"),
+  launchExternalPlayer: (params: {
+    kind: string;
+    title: string;
+    videoUrl: string;
+    audioUrl?: string | null;
+    assContent?: string | null;
+    startSec?: number | null;
+  }) =>
+    invoke<string>("launch_external_player", {
+      kind: params.kind,
+      title: params.title,
+      videoUrl: params.videoUrl,
+      audioUrl: params.audioUrl ?? null,
+      assContent: params.assContent ?? null,
+      startSec: params.startSec ?? null,
+    }),
+  pickExternalPlayerExe: () =>
+    invoke<string | null>("pick_external_player_exe"),
+  askAiVideoAssistant: (params: {
+    title: string;
+    owner: string;
+    contextText: string;
+    history: AiChatMessage[];
+    question: string;
+  }) => invoke<string>("ask_ai_video_assistant", params),
+  downloadAndInstallUpdate: (primaryUrl: string, fallbackUrl?: string | null) =>
+    invoke<string>("download_and_install_update", {
+      primaryUrl,
+      fallbackUrl: fallbackUrl ?? null,
     }),
 };

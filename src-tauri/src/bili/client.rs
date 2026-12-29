@@ -503,7 +503,7 @@ impl BiliClient {
         }
     }
 
-    async fn cookie_str(&self) -> String {
+    pub(crate) async fn cookie_str(&self) -> String {
         self.ensure_buvid().await;
         self.store.lock().await.cookie_header()
     }
@@ -1420,6 +1420,7 @@ impl BiliClient {
         requested_qn: u64,
         allow_av1: bool,
         allow_hevc: bool,
+        cdn_offset: usize,
     ) -> Result<PlayInfo, String> {
         let qn = if requested_qn == 0 { 80 } else { requested_qn };
         // Request DASH streams (fnval=4048 enables 1080P60/4K/HDR/AV1/HEVC/H264)
@@ -1532,8 +1533,37 @@ impl BiliClient {
                     .max_by_key(|a| a["bandwidth"].as_u64().unwrap_or(0));
 
                 if let (Some(v), Some(a)) = (chosen_video, chosen_audio) {
-                    let (v_raw, v_host) = Self::pick_best_dash_url(v, block_pcdn);
-                    let (a_raw, _) = Self::pick_best_dash_url(a, block_pcdn);
+                    let v_ranked = Self::pick_ranked_dash_urls(v, block_pcdn);
+                    let a_ranked = Self::pick_ranked_dash_urls(a, block_pcdn);
+                    let (v_raw, v_host) = if v_ranked.is_empty() {
+                        (String::new(), String::new())
+                    } else {
+                        let pick = cdn_offset % v_ranked.len();
+                        let primary = v_ranked[pick].0.clone();
+                        let host = v_ranked[pick].1.clone();
+                        let backups: Vec<String> = v_ranked
+                            .iter()
+                            .enumerate()
+                            .filter(|(i, _)| *i != pick)
+                            .map(|(_, (u, _))| u.clone())
+                            .collect();
+                        self.proxy.register_failover(&primary, backups).await;
+                        (primary, host)
+                    };
+                    let a_raw = if a_ranked.is_empty() {
+                        String::new()
+                    } else {
+                        let pick = cdn_offset % a_ranked.len();
+                        let primary = a_ranked[pick].0.clone();
+                        let backups: Vec<String> = a_ranked
+                            .iter()
+                            .enumerate()
+                            .filter(|(i, _)| *i != pick)
+                            .map(|(_, (u, _))| u.clone())
+                            .collect();
+                        self.proxy.register_failover(&primary, backups).await;
+                        primary
+                    };
                     cdn_host = v_host;
 
                     if !v_raw.is_empty() && !a_raw.is_empty() {
@@ -1607,7 +1637,7 @@ impl BiliClient {
   </Period>
 </MPD>"#
                         );
-                        let mpd_id = format!("{}_{}_{}", bvid, cid, current_qn);
+                        let mpd_id = format!("{}_{}_{}_{}", bvid, cid, current_qn, cdn_offset);
                         mpd_url = Some(self.proxy.register_mpd(mpd_id, mpd_xml).await);
                     }
                 }
@@ -1656,7 +1686,7 @@ impl BiliClient {
         })
     }
 
-    pub(crate) fn pick_best_dash_url(entry: &Value, block_pcdn: bool) -> (String, String) {
+    pub(crate) fn pick_ranked_dash_urls(entry: &Value, block_pcdn: bool) -> Vec<(String, String)> {
         let mut urls: Vec<String> = Vec::new();
         if let Some(u) = entry["baseUrl"].as_str().or_else(|| entry["base_url"].as_str()) {
             if !u.is_empty() {
@@ -1675,7 +1705,7 @@ impl BiliClient {
             }
         }
         if urls.is_empty() {
-            return (String::new(), String::new());
+            return Vec::new();
         }
         let extract_host = |u: &str| -> String {
             u.split("://")
@@ -1709,9 +1739,19 @@ impl BiliClient {
             5
         };
         urls.sort_by_key(|a| std::cmp::Reverse(score(a)));
-        let best = urls[0].clone();
-        let host = extract_host(&best);
-        (best, host)
+        urls.into_iter()
+            .map(|u| {
+                let h = extract_host(&u);
+                (u, h)
+            })
+            .collect()
+    }
+
+    pub(crate) fn pick_best_dash_url(entry: &Value, block_pcdn: bool) -> (String, String) {
+        Self::pick_ranked_dash_urls(entry, block_pcdn)
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| (String::new(), String::new()))
     }
 
     pub async fn fetch_danmaku(
@@ -3041,6 +3081,7 @@ impl BiliClient {
         requested_qn: u64,
         allow_av1: bool,
         allow_hevc: bool,
+        cdn_offset: usize,
     ) -> Result<PlayInfo, String> {
         let qn = if requested_qn == 0 { 80 } else { requested_qn };
         let url = format!(
@@ -3075,6 +3116,11 @@ impl BiliClient {
         let mut audio_url = None;
         let mut current_qn = data["quality"].as_u64().unwrap_or(qn);
         let mut chosen_codec = "H.264".to_string();
+        let mut cdn_host = String::new();
+        let block_pcdn = {
+            let st = self.store.lock().await;
+            st.state.prefs.block_pcdn
+        };
         let duration_sec = data["dash"]["duration"]
             .as_f64()
             .or_else(|| data["timelength"].as_f64().map(|ms| ms / 1000.0))
@@ -3109,8 +3155,38 @@ impl BiliClient {
                     .max_by_key(|a| a["bandwidth"].as_u64().unwrap_or(0));
 
                 if let (Some(v), Some(a)) = (chosen_video, chosen_audio) {
-                    let v_raw = v["baseUrl"].as_str().or_else(|| v["base_url"].as_str()).unwrap_or("");
-                    let a_raw = a["baseUrl"].as_str().or_else(|| a["base_url"].as_str()).unwrap_or("");
+                    let v_ranked = Self::pick_ranked_dash_urls(v, block_pcdn);
+                    let a_ranked = Self::pick_ranked_dash_urls(a, block_pcdn);
+                    let (v_raw, v_host) = if v_ranked.is_empty() {
+                        (String::new(), String::new())
+                    } else {
+                        let pick = cdn_offset % v_ranked.len();
+                        let primary = v_ranked[pick].0.clone();
+                        let host = v_ranked[pick].1.clone();
+                        let backups: Vec<String> = v_ranked
+                            .iter()
+                            .enumerate()
+                            .filter(|(i, _)| *i != pick)
+                            .map(|(_, (u, _))| u.clone())
+                            .collect();
+                        self.proxy.register_failover(&primary, backups).await;
+                        (primary, host)
+                    };
+                    let a_raw = if a_ranked.is_empty() {
+                        String::new()
+                    } else {
+                        let pick = cdn_offset % a_ranked.len();
+                        let primary = a_ranked[pick].0.clone();
+                        let backups: Vec<String> = a_ranked
+                            .iter()
+                            .enumerate()
+                            .filter(|(i, _)| *i != pick)
+                            .map(|(_, (u, _))| u.clone())
+                            .collect();
+                        self.proxy.register_failover(&primary, backups).await;
+                        primary
+                    };
+                    cdn_host = v_host;
                     if !v_raw.is_empty() && !a_raw.is_empty() {
                         current_qn = v["id"].as_u64().unwrap_or(current_qn);
                         chosen_codec = match v["codecid"].as_u64().unwrap_or(7) {
@@ -3118,9 +3194,9 @@ impl BiliClient {
                             12 => "HEVC".to_string(),
                             _ => "H.264".to_string(),
                         };
-                        let proxied_v = Self::xml_escape(&self.proxy.media_url(v_raw));
-                        let proxied_a = Self::xml_escape(&self.proxy.media_url(a_raw));
-                        audio_url = Some(self.proxy.media_url(a_raw));
+                        let proxied_v = Self::xml_escape(&self.proxy.media_url(&v_raw));
+                        let proxied_a = Self::xml_escape(&self.proxy.media_url(&a_raw));
+                        audio_url = Some(self.proxy.media_url(&a_raw));
 
                         let v_mime = v["mimeType"].as_str().or_else(|| v["mime_type"].as_str()).unwrap_or("video/mp4");
                         let v_codecs = v["codecs"].as_str().unwrap_or("avc1.640032");
@@ -3161,7 +3237,7 @@ impl BiliClient {
   </Period>
 </MPD>"#
                         );
-                        let mpd_id = format!("pgc_{}_{}_{}", ep_id, cid, current_qn);
+                        let mpd_id = format!("pgc_{}_{}_{}_{}", ep_id, cid, current_qn, cdn_offset);
                         mpd_url = Some(self.proxy.register_mpd(mpd_id, mpd_xml).await);
                     }
                 }
@@ -3179,7 +3255,7 @@ impl BiliClient {
             cid,
             current_qn,
             codec: chosen_codec,
-            cdn_host: String::new(),
+            cdn_host,
             mpd_url,
             mp4_url,
             audio_url,

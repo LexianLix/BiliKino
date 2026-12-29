@@ -1,5 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { DanmakuItem } from "../lib/api";
+import {
+  api,
+  type DanmakuItem,
+  type DanmakuMaskFrame,
+  type DanmakuMaskIndex,
+} from "../lib/api";
 
 const SPOILER_AND_WATER_TERMS = [
   "剧透",
@@ -26,6 +31,9 @@ interface ProcessedDanmaku extends DanmakuItem {
 
 interface DanmakuCanvasProps {
   videoRef: React.RefObject<HTMLVideoElement | null>;
+  bvid?: string;
+  cid?: number;
+  smartMask?: boolean;
   items: DanmakuItem[];
   injected?: { id: number; item: DanmakuItem } | null;
   enabled: boolean;
@@ -73,6 +81,9 @@ function normalizeForMerge(text: string): string {
 
 export function DanmakuCanvas({
   videoRef,
+  bvid = "",
+  cid = 0,
+  smartMask = true,
   items,
   injected,
   enabled,
@@ -98,6 +109,121 @@ export function DanmakuCanvas({
   } | null>(null);
   const hoveredTextRef = useRef<string | null>(null);
   const hoverMenuLockRef = useRef(false);
+  const maskIndexRef = useRef<DanmakuMaskIndex | null>(null);
+  const maskSegCacheRef = useRef<Map<number, DanmakuMaskFrame[]>>(new Map());
+  const maskLoadingSegsRef = useRef<Set<number>>(new Set());
+  const lastMaskSvgRef = useRef<string>("");
+
+  // Initialize official Bilibili `.webmask` segment index lazily when smartMask is enabled
+  useEffect(() => {
+    maskIndexRef.current = null;
+    maskSegCacheRef.current.clear();
+    maskLoadingSegsRef.current.clear();
+    lastMaskSvgRef.current = "";
+    const canvas = canvasRef.current;
+    if (canvas) {
+      canvas.style.maskImage = "";
+      canvas.style.webkitMaskImage = "";
+    }
+    if (!enabled || !smartMask || !bvid || !cid) return;
+    let alive = true;
+    api
+      .initDanmakuMask(bvid, cid)
+      .then((idx) => {
+        if (alive && idx.available && idx.segment_count > 0) {
+          maskIndexRef.current = idx;
+        }
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [enabled, smartMask, bvid, cid]);
+
+  // Sync official WebMask silhouette to CSS mask-image at ~8fps (zero React re-renders!)
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    if (!enabled || !smartMask || !cid) {
+      canvas.style.maskImage = "";
+      canvas.style.webkitMaskImage = "";
+      lastMaskSvgRef.current = "";
+      return;
+    }
+    let alive = true;
+    const ensureSegment = (segIdx: number) => {
+      const idx = maskIndexRef.current;
+      if (
+        !idx ||
+        segIdx < 0 ||
+        segIdx >= idx.segment_count ||
+        maskSegCacheRef.current.has(segIdx) ||
+        maskLoadingSegsRef.current.has(segIdx)
+      ) {
+        return;
+      }
+      maskLoadingSegsRef.current.add(segIdx);
+      api
+        .getDanmakuMaskSegment(cid, segIdx)
+        .then((frames) => {
+          if (alive) maskSegCacheRef.current.set(segIdx, frames);
+        })
+        .catch(() => {})
+        .finally(() => {
+          maskLoadingSegsRef.current.delete(segIdx);
+        });
+    };
+
+    const timer = window.setInterval(() => {
+      const video = videoRef.current;
+      const idx = maskIndexRef.current;
+      if (!video || !idx || !idx.available || idx.segment_times.length === 0) {
+        return;
+      }
+      const nowMs = Math.max(0, Math.floor(video.currentTime * 1000));
+      const times = idx.segment_times;
+      let segIdx = 0;
+      for (let i = times.length - 1; i >= 0; i--) {
+        if (nowMs >= times[i]) {
+          segIdx = i;
+          break;
+        }
+      }
+      ensureSegment(segIdx);
+      ensureSegment(segIdx + 1);
+
+      const frames = maskSegCacheRef.current.get(segIdx);
+      if (!frames || frames.length === 0) return;
+      // Binary search latest mask frame <= nowMs
+      let lo = 0;
+      let hi = frames.length - 1;
+      let chosen = frames[0];
+      while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        if (frames[mid].time_ms <= nowMs) {
+          chosen = frames[mid];
+          lo = mid + 1;
+        } else {
+          hi = mid - 1;
+        }
+      }
+      if (chosen && chosen.svg && chosen.svg !== lastMaskSvgRef.current) {
+        lastMaskSvgRef.current = chosen.svg;
+        const cssVal = `url("${chosen.svg}")`;
+        canvas.style.maskImage = cssVal;
+        canvas.style.webkitMaskImage = cssVal;
+        canvas.style.maskSize = "100% 100%";
+        canvas.style.webkitMaskSize = "100% 100%";
+        canvas.style.maskRepeat = "no-repeat";
+        canvas.style.webkitMaskRepeat = "no-repeat";
+      }
+    }, 125);
+
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+    };
+  }, [videoRef, enabled, smartMask, cid]);
   const stateRef = useRef({
     bullets: [] as ActiveBullet[],
     cursor: 0,

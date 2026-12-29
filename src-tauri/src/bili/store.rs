@@ -113,6 +113,31 @@ fn default_eq_gains() -> [f64; 5] {
 fn default_one() -> f64 {
     1.0
 }
+fn default_boss_key() -> String {
+    "Alt+Q".to_string()
+}
+fn default_sub_lang() -> String {
+    "zh-CN".to_string()
+}
+fn default_ext_player() -> String {
+    "mpv".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WatchSessionEntry {
+    pub date: String, // "YYYY-MM-DD"
+    pub hour: u8,     // 0..23
+    pub duration_sec: u64,
+    pub bvid: String,
+    pub title: String,
+    #[serde(default)]
+    pub up_mid: u64,
+    #[serde(default)]
+    pub up_name: String,
+    #[serde(default)]
+    pub tag: String,
+    pub timestamp: u64,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SpecialCareUp {
@@ -281,6 +306,30 @@ pub struct UserPreferences {
     pub auto_check_update: bool,
     #[serde(default)]
     pub update_mirror: bool,
+    #[serde(default = "default_true")]
+    pub boss_key_enabled: bool,
+    #[serde(default = "default_boss_key")]
+    pub boss_key_shortcut: String,
+    #[serde(default = "default_true")]
+    pub media_hotkeys_enabled: bool,
+    #[serde(default = "default_true")]
+    pub hover_video_preview: bool,
+    #[serde(default)]
+    pub bilingual_subtitle: bool,
+    #[serde(default = "default_sub_lang")]
+    pub subtitle_target_lang: String,
+    #[serde(default = "default_true")]
+    pub auto_cdn_failover: bool,
+    #[serde(default)]
+    pub launch_at_startup: bool,
+    #[serde(default)]
+    pub protocol_handler_enabled: bool,
+    #[serde(default = "default_true")]
+    pub danmaku_smart_mask: bool,
+    #[serde(default = "default_ext_player")]
+    pub preferred_external_player: String, // "mpv" | "potplayer" | "custom"
+    #[serde(default)]
+    pub external_player_path: String,
 }
 
 impl Default for UserPreferences {
@@ -340,6 +389,18 @@ impl Default for UserPreferences {
             video_saturate: 1.0,
             auto_check_update: true,
             update_mirror: false,
+            boss_key_enabled: true,
+            boss_key_shortcut: "Alt+Q".to_string(),
+            media_hotkeys_enabled: true,
+            hover_video_preview: true,
+            bilingual_subtitle: false,
+            subtitle_target_lang: "zh-CN".to_string(),
+            auto_cdn_failover: true,
+            launch_at_startup: false,
+            protocol_handler_enabled: false,
+            danmaku_smart_mask: true,
+            preferred_external_player: "mpv".to_string(),
+            external_player_path: String::new(),
         }
     }
 }
@@ -379,6 +440,8 @@ pub struct PersistedState {
     pub video_notes: Vec<VideoNote>,
     #[serde(default)]
     pub offline_caches: Vec<OfflineCacheItem>,
+    #[serde(default)]
+    pub watch_sessions: Vec<WatchSessionEntry>,
     #[serde(default)]
     pub window_bounds: Option<WindowBounds>,
     #[serde(default)]
@@ -507,7 +570,7 @@ impl StateStore {
             safe_prefs.custom_wallpaper.clear();
         }
         let bundle = BackupBundle {
-            version: "1.1.0".to_string(),
+            version: "1.2.0".to_string(),
             prefs: safe_prefs,
             bookmarks: self.state.bookmarks.clone(),
             episode_resume: self.state.episode_resume.clone(),
@@ -557,6 +620,37 @@ impl StateStore {
         let dir = Self::data_root().join("notes_img");
         let _ = fs::create_dir_all(&dir);
         dir
+    }
+
+    pub fn sub_cache_dir() -> PathBuf {
+        let dir = Self::data_root().join("sub_cache");
+        let _ = fs::create_dir_all(&dir);
+        dir
+    }
+
+    pub fn record_watch_session(&mut self, entry: WatchSessionEntry) {
+        if entry.duration_sec < 5 {
+            return;
+        }
+        // Merge if same bvid & same date & same hour within last 10 minutes
+        if let Some(last) = self.state.watch_sessions.first_mut() {
+            if last.bvid == entry.bvid
+                && last.date == entry.date
+                && last.hour == entry.hour
+                && entry.timestamp.saturating_sub(last.timestamp) <= 600
+            {
+                last.duration_sec = last.duration_sec.saturating_add(entry.duration_sec);
+                last.timestamp = entry.timestamp;
+                if last.tag.is_empty() && !entry.tag.is_empty() {
+                    last.tag = entry.tag;
+                }
+                self.save();
+                return;
+            }
+        }
+        self.state.watch_sessions.insert(0, entry);
+        self.state.watch_sessions.truncate(1500);
+        self.save();
     }
 
     pub fn toggle_special_care(&mut self, mid: u64, name: String, face: String) -> bool {

@@ -26,6 +26,9 @@ import {
   Filter,
   ExternalLink,
   BellRing,
+  Circle,
+  Square as StopSquare,
+  History,
 } from "lucide-react";
 import { toast } from "sonner";
 import {
@@ -33,6 +36,7 @@ import {
   type LiveBundle,
   type LiveDanmakuEvent,
   type LivePlayInfo,
+  type LiveRecordTickEvent,
   type LiveRoom,
   type LiveRoomDetail,
 } from "../lib/api";
@@ -475,6 +479,129 @@ export function LiveTheaterOverlay({
   const [chatInput, setChatInput] = useState("");
   const [sending, setSending] = useState(false);
 
+  // v1.2.0 Lossless Live Recorder + 30s Time-Shift Replay Buffer
+  const [recording, setRecording] = useState(false);
+  const [recDuration, setRecDuration] = useState(0);
+  const [recBytes, setRecBytes] = useState(0);
+  const [replayOn, setReplayOn] = useState(false);
+  const [savingReplay, setSavingReplay] = useState(false);
+
+  useEffect(() => {
+    let alive = true;
+    let unlisten: (() => void) | null = null;
+    api
+      .getLiveRecorderStatus(room.room_id)
+      .then((st) => {
+        if (!alive) return;
+        setRecording(st.recording);
+        setRecDuration(st.record_duration_sec);
+        setRecBytes(st.record_bytes);
+        setReplayOn(st.replay_enabled);
+      })
+      .catch(() => {});
+
+    listen<LiveRecordTickEvent>("live-record-tick", (ev) => {
+      if (!alive || ev.payload.room_id !== room.room_id) return;
+      setRecording(ev.payload.recording);
+      setRecDuration(ev.payload.duration_sec);
+      setRecBytes(ev.payload.size_bytes);
+    }).then((fn) => {
+      unlisten = fn;
+    });
+
+    return () => {
+      alive = false;
+      if (unlisten) unlisten();
+      api.stopLiveReplayBuffer(room.room_id).catch(() => {});
+    };
+  }, [room.room_id]);
+
+  const handleToggleRecord = async () => {
+    if (!recording) {
+      if (!playInfo?.stream_url) {
+        toast.info("请等待直播画面加载完成后再开始录播");
+        return;
+      }
+      try {
+        await api.startLiveRecord(
+          room.room_id,
+          room.title || room.uname || `直播间${room.room_id}`,
+          playInfo.stream_url,
+        );
+        setRecording(true);
+        setRecDuration(0);
+        setRecBytes(0);
+        toast.success("🔴 已开始后台无损录播");
+      } catch (e) {
+        toast.error(String(e));
+      }
+    } else {
+      try {
+        const res = await api.stopLiveRecord(room.room_id);
+        setRecording(false);
+        const mb = (res.size_bytes / (1024 * 1024)).toFixed(1);
+        toast.success(
+          `录播已保存 (${mb} MB${res.remuxed_mp4 ? " · 无损 MP4" : ""})`,
+          {
+            action: {
+              label: "定位文件",
+              onClick: () => api.revealInExplorer(res.file_path).catch(() => {}),
+            },
+          },
+        );
+      } catch (e) {
+        setRecording(false);
+        toast.error(String(e));
+      }
+    }
+  };
+
+  const handleToggleReplayBuffer = async () => {
+    if (!replayOn) {
+      if (!playInfo?.stream_url) {
+        toast.info("直播流尚未就绪");
+        return;
+      }
+      try {
+        await api.startLiveReplayBuffer(room.room_id, playInfo.stream_url);
+        setReplayOn(true);
+        toast.success("⏱️ 已开启 30 秒时光回溯缓冲，精彩瞬间随时保存！");
+      } catch (e) {
+        toast.error(String(e));
+      }
+    } else {
+      await api.stopLiveReplayBuffer(room.room_id).catch(() => {});
+      setReplayOn(false);
+      toast.info("已关闭 30 秒回溯缓冲");
+    }
+  };
+
+  const handleSaveReplayClip = async () => {
+    if (savingReplay) return;
+    setSavingReplay(true);
+    try {
+      const res = await api.saveLiveReplayClip(
+        room.room_id,
+        room.title || room.uname || `直播高光${room.room_id}`,
+        true,
+      );
+      const mb = (res.size_bytes / (1024 * 1024)).toFixed(1);
+      toast.success(
+        `🎉 已保存刚才 ${res.duration_sec}s 精彩回放 (${mb} MB) 并复制到剪贴板！`,
+        {
+          action: {
+            label: "定位文件",
+            onClick: () => api.revealInExplorer(res.file_path).catch(() => {}),
+          },
+        },
+      );
+    } catch (e) {
+      toast.error(String(e));
+    } finally {
+      setSavingReplay(false);
+    }
+  };
+
   // Fetch live room announcement / bio
   useEffect(() => {
     let alive = true;
@@ -749,7 +876,60 @@ export function LiveTheaterOverlay({
               </div>
             </div>
 
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex items-center gap-2 shrink-0 flex-wrap justify-end">
+              {/* Lossless Live Record Button */}
+              <button
+                onClick={handleToggleRecord}
+                title={recording ? "停止录制并保存无损视频" : "一键后台无损录播"}
+                className={`h-9 px-3.5 rounded-full text-[12px] font-semibold flex items-center gap-1.5 pressable ${
+                  recording ? "bg-rose-500 text-white shadow-lg" : "lg-surface"
+                }`}
+                style={{ color: recording ? "#ffffff" : "var(--fg)" }}
+              >
+                {recording ? (
+                  <>
+                    <StopSquare size={12} fill="currentColor" />
+                    <span className="font-mono tabular">
+                      {String(Math.floor(recDuration / 60)).padStart(2, "0")}:
+                      {String(recDuration % 60).padStart(2, "0")} ·{" "}
+                      {(recBytes / (1024 * 1024)).toFixed(1)}M
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <Circle size={11} className="text-rose-500" fill="currentColor" />
+                    <span>录播</span>
+                  </>
+                )}
+              </button>
+
+              {/* 30s Time-Shift Replay Buffer */}
+              <div className="flex items-center gap-1">
+                <button
+                  onClick={handleToggleReplayBuffer}
+                  title="开启/关闭 30 秒内存循环回溯缓冲"
+                  className={`h-9 px-3 rounded-full text-[12px] font-medium flex items-center gap-1.5 pressable ${
+                    replayOn ? "lg-accent-btn" : "lg-surface"
+                  }`}
+                  style={{
+                    color: replayOn ? "var(--brand-ink)" : "var(--fg)",
+                  }}
+                >
+                  <History size={13} />
+                  <span>{replayOn ? "回溯中" : "30s回溯"}</span>
+                </button>
+                {replayOn && (
+                  <button
+                    disabled={savingReplay}
+                    onClick={handleSaveReplayClip}
+                    title="立刻导出刚才 30 秒高光并复制到剪贴板"
+                    className="lg-accent-btn h-9 px-3 rounded-full text-[12px] font-semibold pressable disabled:opacity-50"
+                  >
+                    {savingReplay ? "保存中…" : "存刚才30s"}
+                  </button>
+                )}
+              </div>
+
               <button
                 onClick={async () => {
                   try {

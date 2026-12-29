@@ -71,6 +71,7 @@ impl ImgCache {
 pub struct ProxyState {
     pub http: reqwest::Client,
     pub mpds: Arc<RwLock<HashMap<String, String>>>,
+    pub failover_urls: Arc<RwLock<HashMap<String, Vec<String>>>>,
     img_cache: Arc<RwLock<ImgCache>>,
     pub port: u16,
 }
@@ -164,6 +165,17 @@ impl ProxyState {
         }
         map.insert(id.clone(), xml);
         format!("{}/mpd/{}.mpd", self.base_url(), id)
+    }
+
+    pub async fn register_failover(&self, primary_url: &str, backups: Vec<String>) {
+        if primary_url.is_empty() || backups.is_empty() {
+            return;
+        }
+        let mut map = self.failover_urls.write().await;
+        if map.len() > 160 {
+            map.clear();
+        }
+        map.insert(primary_url.to_string(), backups);
     }
 }
 
@@ -414,51 +426,76 @@ async fn proxy_media(
     headers: HeaderMap,
     Query(q): Query<UrlQuery>,
 ) -> Response {
-    let url = q.url;
-    if !(url.starts_with("https://") || url.starts_with("http://")) {
+    let primary_url = q.url;
+    if !(primary_url.starts_with("https://") || primary_url.starts_with("http://")) {
         return Response::builder()
             .status(StatusCode::BAD_REQUEST)
             .body(Body::empty())
             .unwrap();
     }
 
-    let mut req = state
-        .http
-        .get(&url)
-        .header(header::USER_AGENT, DESKTOP_UA)
-        .header(header::REFERER, "https://www.bilibili.com/")
-        .header(header::ORIGIN, "https://www.bilibili.com");
-
-    if let Some(range) = headers.get(header::RANGE) {
-        req = req.header(header::RANGE, range.clone());
-    }
-
-    match req.send().await {
-        Ok(upstream) => {
-            let status = StatusCode::from_u16(upstream.status().as_u16())
-                .unwrap_or(StatusCode::OK);
-            let mut builder = cors_headers(Response::builder()).status(status);
-            for key in [
-                header::CONTENT_TYPE,
-                header::CONTENT_LENGTH,
-                header::CONTENT_RANGE,
-                header::ACCEPT_RANGES,
-            ] {
-                if let Some(val) = upstream.headers().get(&key) {
-                    builder = builder.header(key, val.clone());
-                }
+    // Build candidate CDN list: primary first, followed by registered non-PCDN mirrors
+    let mut candidates = vec![primary_url.clone()];
+    if let Some(backups) = state.failover_urls.read().await.get(&primary_url) {
+        for b in backups {
+            if !b.is_empty() && !candidates.iter().any(|x| x == b) {
+                candidates.push(b.clone());
             }
-            if upstream.headers().get(header::ACCEPT_RANGES).is_none() {
-                builder = builder.header(header::ACCEPT_RANGES, "bytes");
-            }
-            let stream = upstream.bytes_stream().map_err(std::io::Error::other);
-            builder.body(Body::from_stream(stream)).unwrap()
         }
-        Err(_) => Response::builder()
-            .status(StatusCode::BAD_GATEWAY)
-            .body(Body::empty())
-            .unwrap(),
     }
+
+    let range_hdr = headers.get(header::RANGE).cloned();
+    for (idx, candidate_url) in candidates.iter().enumerate() {
+        let mut req = state
+            .http
+            .get(candidate_url)
+            .header(header::USER_AGENT, DESKTOP_UA)
+            .header(header::REFERER, "https://www.bilibili.com/")
+            .header(header::ORIGIN, "https://www.bilibili.com");
+
+        if let Some(ref range) = range_hdr {
+            req = req.header(header::RANGE, range.clone());
+        }
+
+        // Fast 5.5s response-header timeout when backup CDN mirrors exist
+        let timeout_secs = if idx + 1 < candidates.len() { 5 } else { 15 };
+        let res = tokio::time::timeout(
+            std::time::Duration::from_secs(timeout_secs),
+            req.send(),
+        )
+        .await;
+
+        if let Ok(Ok(upstream)) = res {
+            let status_code = upstream.status().as_u16();
+            if status_code < 400 || idx + 1 >= candidates.len() {
+                let status = StatusCode::from_u16(status_code).unwrap_or(StatusCode::OK);
+                let mut builder = cors_headers(Response::builder()).status(status);
+                for key in [
+                    header::CONTENT_TYPE,
+                    header::CONTENT_LENGTH,
+                    header::CONTENT_RANGE,
+                    header::ACCEPT_RANGES,
+                ] {
+                    if let Some(val) = upstream.headers().get(&key) {
+                        builder = builder.header(key, val.clone());
+                    }
+                }
+                if upstream.headers().get(header::ACCEPT_RANGES).is_none() {
+                    builder = builder.header(header::ACCEPT_RANGES, "bytes");
+                }
+                if idx > 0 {
+                    builder = builder.header("X-BiliKino-Failover", "1");
+                }
+                let stream = upstream.bytes_stream().map_err(std::io::Error::other);
+                return builder.body(Body::from_stream(stream)).unwrap();
+            }
+        }
+    }
+
+    Response::builder()
+        .status(StatusCode::BAD_GATEWAY)
+        .body(Body::empty())
+        .unwrap()
 }
 
 async fn serve_mpd(
@@ -596,6 +633,7 @@ pub async fn start_proxy_server() -> ProxyState {
     let state = ProxyState {
         http,
         mpds: Arc::new(RwLock::new(HashMap::new())),
+        failover_urls: Arc::new(RwLock::new(HashMap::new())),
         img_cache: Arc::new(RwLock::new(ImgCache::default())),
         port,
     };

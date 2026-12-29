@@ -17,8 +17,10 @@ import {
   FolderOpen,
   Wand2,
   WifiOff,
+  Sparkles,
 } from "lucide-react";
 import { toast } from "sonner";
+import { WatchStatsView } from "./WatchStatsView";
 import {
   api,
   type FavFolder,
@@ -36,12 +38,13 @@ export type LibrarySection =
   | "history"
   | "watch_later"
   | "offline"
+  | "stats"
   | "bookmarks"
   | "following"
   | `fav:${number}`;
 
 interface LibraryViewProps {
-  initialSection?: "history" | "watch_later" | "offline" | "fav" | "bookmarks";
+  initialSection?: "history" | "watch_later" | "offline" | "stats" | "fav" | "bookmarks";
   refreshToken?: number;
   onPlayVideo: (video: VideoCard, initialTime?: number) => void;
   onPlayOffline?: (bundle: OfflinePlayBundle) => void;
@@ -126,7 +129,8 @@ export function LibraryView({
     if (
       initialSection === "history" ||
       initialSection === "watch_later" ||
-      initialSection === "offline"
+      initialSection === "offline" ||
+      initialSection === "stats"
     ) {
       setSection(initialSection);
     } else if (initialSection === "fav" && folders.length > 0) {
@@ -310,7 +314,9 @@ export function LibraryView({
         ? "稍后再看（云端同步）"
         : section === "offline"
           ? "离线缓存片库"
-          : section === "bookmarks"
+          : section === "stats"
+            ? "观影时光舱"
+            : section === "bookmarks"
             ? "视频时间戳书签"
             : section === "following"
               ? "我的关注 UP 主"
@@ -422,6 +428,7 @@ export function LibraryView({
               ["history", "观看历史", History],
               ["watch_later", "稍后再看", Clock],
               ["offline", `离线缓存${offlineItems.length > 0 ? ` (${offlineItems.length})` : ""}`, HardDrive],
+              ["stats", "观影时光舱", Sparkles],
               ["bookmarks", "视频书签", Bookmark],
               ["following", "我的关注", Users],
             ] as [LibrarySection, string, typeof History][]
@@ -537,6 +544,7 @@ export function LibraryView({
 
       {/* Right Content Wall with Play-All Playlist & In-Section Filter */}
       <section className="space-y-5 min-w-0">
+        {section !== "stats" && (
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <h1 className="text-[18px] font-bold tracking-[-0.02em] truncate">
@@ -618,8 +626,11 @@ export function LibraryView({
             )}
           </div>
         </div>
+        )}
 
-        {loading ? (
+        {section === "stats" ? (
+          <WatchStatsView onOpenUpSpace={onOpenUpSpace} />
+        ) : loading ? (
           <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-5">
             {Array.from({ length: 8 }).map((_, i) => (
               <div

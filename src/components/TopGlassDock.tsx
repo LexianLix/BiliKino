@@ -30,7 +30,10 @@ import {
   UserPlus,
   ExternalLink,
   BellRing,
+  Mail,
+  HardDrive,
 } from "lucide-react";
+import { WhisperMessagesPanel } from "./WhisperMessagesPanel";
 import {
   api,
   type DownloadProgressEvent,
@@ -126,6 +129,8 @@ interface TopGlassDockProps {
   onSwitchAccount?: (mid: number) => void;
   playQueueCount?: number;
   onOpenPlayQueue?: () => void;
+  batchQueueCount?: number;
+  onOpenBatchQueue?: () => void;
   onOpenCommandPalette?: () => void;
   onOpenLogin: () => void;
   onLogout: () => void;
@@ -179,6 +184,8 @@ export function TopGlassDock({
   onSwitchAccount,
   playQueueCount = 0,
   onOpenPlayQueue,
+  batchQueueCount = 0,
+  onOpenBatchQueue,
   onOpenCommandPalette,
   onOpenLogin,
   onLogout,
@@ -200,7 +207,7 @@ export function TopGlassDock({
   const [openMenu, setOpenMenu] = useState<
     null | "account" | "messages" | "downloads"
   >(null);
-  const [msgTab, setMsgTab] = useState<"reply" | "like">("reply");
+  const [msgTab, setMsgTab] = useState<"reply" | "like" | "whisper">("reply");
 
   const searchBoxRef = useRef<HTMLDivElement | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
@@ -614,6 +621,24 @@ export function TopGlassDock({
               </button>
             )}
 
+            {/* Batch Offline Cache Queue Button */}
+            {onOpenBatchQueue && batchQueueCount > 0 && (
+              <button
+                onClick={onOpenBatchQueue}
+                title="离线缓存批量队列"
+                className="relative z-10 w-8 h-8 rounded-full flex items-center justify-center pressable hover:bg-[var(--surface-hover)]"
+                style={{ color: "var(--brand)" }}
+              >
+                <HardDrive size={14.5} strokeWidth={2} />
+                <span
+                  className="absolute top-0.5 right-0.5 min-w-[14px] h-[14px] px-1 rounded-full text-[9px] font-bold text-white flex items-center justify-center tabular"
+                  style={{ background: "var(--brand)" }}
+                >
+                  {batchQueueCount}
+                </span>
+              </button>
+            )}
+
             {/* Download Manager Button (shows when tasks exist) */}
             {downloads.length > 0 && (
               <button
@@ -851,7 +876,9 @@ export function TopGlassDock({
                   animate={{ opacity: 1, scale: 1, y: 0 }}
                   exit={{ opacity: 0, scale: 0.96, y: -3 }}
                   transition={{ duration: 0.15, ease: [0.23, 1, 0.32, 1] }}
-                  className="lg-popover origin-top-right absolute right-0 top-[calc(100%+10px)] w-80 rounded-[20px] p-3 z-50 space-y-2.5"
+                  className={`lg-popover origin-top-right absolute right-0 top-[calc(100%+10px)] rounded-[22px] p-3 z-50 space-y-2.5 transition-[width] duration-200 ${
+                    msgTab === "whisper" ? "w-[476px]" : "w-84"
+                  }`}
                 >
                   <div className="flex items-center justify-between">
                     <div
@@ -872,7 +899,7 @@ export function TopGlassDock({
                               : "var(--fg-secondary)",
                         }}
                       >
-                        <MessageCircle size={12} /> 回复我的
+                        <MessageCircle size={12} /> 回复
                       </button>
                       <button
                         onClick={() => setMsgTab("like")}
@@ -888,10 +915,29 @@ export function TopGlassDock({
                               : "var(--fg-secondary)",
                         }}
                       >
-                        <Heart size={12} /> 收到的赞
+                        <Heart size={12} /> 收赞
+                      </button>
+                      <button
+                        onClick={() => setMsgTab("whisper")}
+                        className="h-7 px-3 rounded-full flex items-center gap-1 font-medium pressable"
+                        style={{
+                          background:
+                            msgTab === "whisper"
+                              ? "var(--surface)"
+                              : "transparent",
+                          color:
+                            msgTab === "whisper"
+                              ? "var(--brand)"
+                              : "var(--fg-secondary)",
+                        }}
+                      >
+                        <Mail size={12} /> 私信
                       </button>
                     </div>
                   </div>
+                  {msgTab === "whisper" ? (
+                    <WhisperMessagesPanel />
+                  ) : (
                   <div className="space-y-1 max-h-80 overflow-y-auto kino-scroll">
                     {(msgTab === "reply"
                       ? messages?.replies || []
@@ -953,6 +999,7 @@ export function TopGlassDock({
                       ))
                     )}
                   </div>
+                  )}
                 </motion.div>
               )}
             </AnimatePresence>

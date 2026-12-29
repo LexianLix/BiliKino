@@ -62,7 +62,7 @@ import {
   Lamp,
   FlipHorizontal2,
   Activity,
-  Smile,
+  Languages,
   Layers,
   Utensils,
   ExternalLink,
@@ -87,6 +87,7 @@ import {
   type SeriesSkipRule,
   type SponsorSegment,
   type SubtitleCue,
+  type TranslatedCue,
   type UserPreferences,
   type VideoBookmark,
   type VideoCard,
@@ -113,6 +114,14 @@ import {
   SkipRulePopover,
 } from "./PlayerStudioModals";
 import { VideoNotesPanel } from "./VideoNotesPanel";
+import { PlayerCommentsSection } from "./player/PlayerCommentsSection";
+import { DanmakuHistoryControl } from "./player/DanmakuHistoryControl";
+import { AiAssistantPanel } from "./player/AiAssistantPanel";
+import { ExternalPlayerMenu } from "./player/ExternalPlayerMenu";
+import {
+  BatchCacheModal,
+  type BatchCacheCandidate,
+} from "./player/BatchCacheModal";
 
 const appWindow = getCurrentWindow();
 
@@ -146,6 +155,7 @@ interface CinemaPlayerProps {
     currentTime: number;
   }) => void;
   onNextMealVideo?: () => void;
+  onEnqueueBatchCache?: (items: BatchCacheCandidate[], qn: number) => void;
   onRequireLogin: () => void;
 }
 
@@ -219,20 +229,6 @@ type ActivePopover = "danmaku" | "speed" | "quality" | "studio" | null;
 type AspectMode = "contain" | "cover" | "4:3";
 
 const SPEEDS = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0];
-const QUICK_EMOTES = [
-  "[doge]",
-  "[吃瓜]",
-  "[脱单doge]",
-  "[妙啊]",
-  "[笑哭]",
-  "[点赞]",
-  "[思考]",
-  "[大哭]",
-  "[星星眼]",
-  "[鼓掌]",
-  "[滑稽]",
-  "[委屈]",
-];
 const DANMAKU_COLORS = [
   { hex: "#FFFFFF", dec: 16777215, label: "纯白" },
   { hex: "#00AEEC", dec: 44780, label: "天蓝" },
@@ -259,6 +255,7 @@ export function CinemaPlayer({
   onSearchTag,
   onEnterAudioCompanion,
   onNextMealVideo,
+  onEnqueueBatchCache,
   onRequireLogin,
 }: CinemaPlayerProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -344,7 +341,14 @@ export function CinemaPlayer({
   const [showStats, setShowStats] = useState(false);
   const [collageFrames, setCollageFrames] = useState<CollageFrame[]>([]);
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
-  const [emoteMenuOpen, setEmoteMenuOpen] = useState(false);
+  // v1.2.0 Flagship states: Auto CDN Failover, Historical Danmaku, Bilingual Subtitles, Batch Cache
+  const [cdnOffset, setCdnOffset] = useState(0);
+  const [dmHistoryDate, setDmHistoryDate] = useState<string | null>(null);
+  const [translatedSubs, setTranslatedSubs] = useState<TranslatedCue[]>([]);
+  const [translatingSubs, setTranslatingSubs] = useState(false);
+  const [batchCacheOpen, setBatchCacheOpen] = useState(false);
+  const stallTimerRef = useRef<number | null>(null);
+  const watchSecondsRef = useRef(0);
   // Boss / Slacker Draggable & Translucent Mini Floating Window state
   const [miniPos, setMiniPos] = useState<{ x: number; y: number } | null>(null);
   const [miniWidth, setMiniWidth] = useState<number>(368);
@@ -959,6 +963,8 @@ export function CinemaPlayer({
     setLoadingStream(true);
     setStreamError(null);
     setVideoshot(null);
+    setDmHistoryDate(null);
+    setTranslatedSubs([]);
 
     (async () => {
       try {
@@ -970,6 +976,7 @@ export function CinemaPlayer({
                 requestedQn,
                 codecCaps.allowAv1,
                 codecCaps.allowHevc,
+                cdnOffset,
               )
             : await api.getPlayInfo(
                 video.bvid,
@@ -977,6 +984,7 @@ export function CinemaPlayer({
                 requestedQn,
                 codecCaps.allowAv1,
                 codecCaps.allowHevc,
+                cdnOffset,
               );
         if (!alive) return;
         setPlayInfo(info);
@@ -1026,6 +1034,85 @@ export function CinemaPlayer({
     codecCaps.allowHevc,
     prefs.preferred_codec,
     prefs.block_pcdn,
+    cdnOffset,
+  ]);
+
+  // Reset CDN offset cleanly when switching video/cid
+  useEffect(() => {
+    setCdnOffset(0);
+  }, [activeBvid, activeCid, requestedQn]);
+
+  // Real-Time Bilingual Subtitle Translation (auto-cached on disk in Rust!)
+  useEffect(() => {
+    if (!prefs.bilingual_subtitle || subtitles.length === 0 || !activeBvid || !activeCid) {
+      return;
+    }
+    let alive = true;
+    setTranslatingSubs(true);
+    api
+      .translateSubtitles(
+        activeBvid,
+        activeCid,
+        subtitles,
+        prefs.subtitle_target_lang || "zh-CN",
+      )
+      .then((res) => {
+        if (alive) setTranslatedSubs(res);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (alive) setTranslatingSubs(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [
+    prefs.bilingual_subtitle,
+    prefs.subtitle_target_lang,
+    subtitles,
+    activeBvid,
+    activeCid,
+  ]);
+
+  // Lightweight Watch Analytics Telemetry (flushes every 30s of active playback & on unmount)
+  useEffect(() => {
+    watchSecondsRef.current = 0;
+    const flush = () => {
+      const sec = watchSecondsRef.current;
+      if (sec >= 10 && activeBvid) {
+        watchSecondsRef.current = 0;
+        api
+          .recordWatchSession({
+            bvid: activeBvid,
+            title: detail?.title || video.title,
+            upMid: detail?.owner_mid || video.owner_mid || 0,
+            upName: detail?.owner_name || video.owner_name || "",
+            tag: detail?.tags?.[0] || (bangumiSeason ? "番剧" : ""),
+            durationSec: sec,
+          })
+          .catch(() => {});
+      }
+    };
+    const id = window.setInterval(() => {
+      if (videoRef.current && !videoRef.current.paused && !videoRef.current.ended) {
+        watchSecondsRef.current += 5;
+        if (watchSecondsRef.current >= 30) flush();
+      }
+    }, 5000);
+    return () => {
+      window.clearInterval(id);
+      flush();
+    };
+  }, [
+    activeBvid,
+    detail?.title,
+    detail?.owner_mid,
+    detail?.owner_name,
+    detail?.tags,
+    video.title,
+    video.owner_mid,
+    video.owner_name,
+    bangumiSeason,
   ]);
 
   // Mount DASH MSE / MP4
@@ -1206,7 +1293,7 @@ export function CinemaPlayer({
     const el = videoRef.current;
     if (!el) return;
     el.volume = muted ? 0 : volume;
-    el.playbackRate = tempBoost ? 2.5 : speed;
+    el.playbackRate = tempBoost ? 3.0 : speed;
     el.loop = singleLoop;
   }, [volume, muted, speed, tempBoost, singleLoop]);
 
@@ -1745,11 +1832,24 @@ export function CinemaPlayer({
       }
     };
 
+    const onBlur = () => {
+      if (rightHoldTimerRef.current) {
+        window.clearTimeout(rightHoldTimerRef.current);
+        rightHoldTimerRef.current = null;
+      }
+      if (rightHoldingBoostRef.current) {
+        rightHoldingBoostRef.current = false;
+        setTempBoost(false);
+      }
+    };
+
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("keyup", onKeyUp);
+    window.addEventListener("blur", onBlur);
     return () => {
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("blur", onBlur);
       if (rightHoldTimerRef.current)
         window.clearTimeout(rightHoldTimerRef.current);
     };
@@ -2192,13 +2292,68 @@ export function CinemaPlayer({
     }
   };
 
-  const activeSubtitleText = useMemo(() => {
-    if (!prefs.subtitle_on_video || subtitles.length === 0) return "";
+  const activeSubtitleCue = useMemo(() => {
+    if (!prefs.subtitle_on_video || subtitles.length === 0) return null;
+    if (prefs.bilingual_subtitle && translatedSubs.length > 0) {
+      const foundBi = translatedSubs.find(
+        (c) => currentTime >= c.from && currentTime <= c.to,
+      );
+      if (foundBi) {
+        return {
+          primary: foundBi.translated,
+          secondary:
+            foundBi.original.trim() !== foundBi.translated.trim()
+              ? foundBi.original
+              : "",
+        };
+      }
+    }
     const found = subtitles.find(
       (c) => currentTime >= c.from && currentTime <= c.to,
     );
-    return found?.content || "";
-  }, [prefs.subtitle_on_video, subtitles, currentTime]);
+    return found ? { primary: found.content, secondary: "" } : null;
+  }, [
+    prefs.subtitle_on_video,
+    prefs.bilingual_subtitle,
+    subtitles,
+    translatedSubs,
+    currentTime,
+  ]);
+
+  const batchCandidates = useMemo<BatchCacheCandidate[]>(() => {
+    if (bangumiSeason && bangumiSeason.episodes.length > 0) {
+      return bangumiSeason.episodes.map((ep) => ({
+        bvid: ep.bvid || video.bvid,
+        cid: ep.cid,
+        title: `第${ep.title}话 ${ep.long_title}`.trim(),
+        owner: bangumiSeason.title,
+        coverUrl: ep.cover || bangumiSeason.cover,
+        duration: ep.duration,
+        badge: ep.badge,
+      }));
+    }
+    if (detail?.ugc_season && detail.ugc_season.episodes.length > 0) {
+      return detail.ugc_season.episodes.map((ep) => ({
+        bvid: ep.bvid,
+        cid: ep.cid,
+        title: ep.title,
+        owner: ep.owner_name || detail.owner_name,
+        coverUrl: ep.cover || detail.cover,
+        duration: ep.duration,
+      }));
+    }
+    if (detail && detail.pages.length > 1) {
+      return detail.pages.map((p) => ({
+        bvid: detail.bvid,
+        cid: p.cid,
+        title: `P${p.page} · ${p.title}`,
+        owner: detail.owner_name,
+        coverUrl: detail.cover,
+        duration: p.duration,
+      }));
+    }
+    return [];
+  }, [bangumiSeason, detail, video.bvid]);
 
   const filteredSubtitles = useMemo(() => {
     const q = transcriptQuery.trim().toLowerCase();
@@ -2372,6 +2527,28 @@ export function CinemaPlayer({
             </button>
           </div>
 
+          <button
+            onClick={() =>
+              onUpdatePrefs({
+                danmaku_smart_mask: !(prefs.danmaku_smart_mask !== false),
+              })
+            }
+            className="w-full h-7.5 px-2.5 rounded-xl flex items-center justify-between text-[11px] pressable"
+            style={{
+              background:
+                prefs.danmaku_smart_mask !== false
+                  ? "rgba(0, 174, 236, 0.24)"
+                  : "rgba(255,255,255,0.08)",
+              color:
+                prefs.danmaku_smart_mask !== false
+                  ? "#6ad4ff"
+                  : "rgba(255,255,255,0.7)",
+            }}
+          >
+            <span>智能防挡人像（官方 WebMask）</span>
+            <span>{prefs.danmaku_smart_mask !== false ? "开" : "关"}</span>
+          </button>
+
           <label className="block space-y-1">
             <div className="flex justify-between text-white/70 tabular">
               <span>不透明度</span>
@@ -2522,6 +2699,28 @@ export function CinemaPlayer({
               </div>
             )}
           </div>
+
+          {/* Historical Danmaku Time Machine */}
+          {activeCid > 0 && !offlineBundle && (
+            <DanmakuHistoryControl
+              cid={activeCid}
+              activeDate={dmHistoryDate}
+              onLoadedHistory={(items, date) => {
+                setDanmaku(items);
+                setDmHistoryDate(date);
+              }}
+              onRestoreLive={() => {
+                setDmHistoryDate(null);
+                api
+                  .getDanmaku(activeCid, duration || video.duration || undefined)
+                  .then((list) => {
+                    setDanmaku(list);
+                    toast.success("已恢复实时弹幕");
+                  })
+                  .catch(() => {});
+              }}
+            />
+          )}
         </motion.div>
       )}
 
@@ -3089,7 +3288,37 @@ export function CinemaPlayer({
           setPlaying(true);
           setAutoNextCountdown(null);
         }}
-        onPause={() => setPlaying(false)}
+        onPlaying={() => {
+          if (stallTimerRef.current) {
+            window.clearTimeout(stallTimerRef.current);
+            stallTimerRef.current = null;
+          }
+        }}
+        onWaiting={() => {
+          if (
+            offlineBundle ||
+            prefs.auto_cdn_failover === false ||
+            cdnOffset >= 3 ||
+            stallTimerRef.current
+          ) {
+            return;
+          }
+          stallTimerRef.current = window.setTimeout(() => {
+            stallTimerRef.current = null;
+            const el = videoRef.current;
+            if (!el || el.paused || el.readyState >= 3) return;
+            pendingSeekRef.current = el.currentTime || 0;
+            setCdnOffset((prev) => prev + 1);
+            toast.info("⚡ 当前节点缓冲超时，已自动无感切换高速 CDN");
+          }, 4800);
+        }}
+        onPause={() => {
+          setPlaying(false);
+          if (stallTimerRef.current) {
+            window.clearTimeout(stallTimerRef.current);
+            stallTimerRef.current = null;
+          }
+        }}
         onEnded={() => {
           if (!singleLoop && prefs.auto_play_next !== false) {
             const next = getNextEpisodeCandidate();
@@ -3123,9 +3352,12 @@ export function CinemaPlayer({
         playsInline
       />
 
-      {/* 120Hz Interactive Smart Danmaku Canvas (Hover Pause + Copy / Block!) */}
+      {/* 120Hz Interactive Smart Danmaku Canvas (Official WebMask Face-Avoidance + Hover Pause!) */}
       <DanmakuCanvas
         videoRef={videoRef}
+        bvid={activeBvid}
+        cid={activeCid}
+        smartMask={prefs.danmaku_smart_mask !== false}
         items={danmaku}
         injected={injectedBullet}
         enabled={prefs.danmaku_enabled}
@@ -3212,31 +3444,53 @@ export function CinemaPlayer({
         </div>
       )}
 
-      {/* Real On-Video CC / AI Subtitle Overlay */}
-      {activeSubtitleText && (
+      {/* Real On-Video CC / AI / Bilingual Subtitle Overlay */}
+      {activeSubtitleCue && (
         <div
           className="pointer-events-none absolute inset-x-8 z-20 flex justify-center transition-[bottom] duration-200"
           style={{ bottom: isImmersive ? (hudVisible ? "112px" : "34px") : "24px" }}
         >
-          <span
-            className="px-3.5 py-1.5 rounded-lg text-center text-white font-semibold leading-snug max-w-[84%] shadow-lg"
+          <div
+            className="px-4 py-1.5 rounded-[14px] text-center text-white leading-snug max-w-[86%] shadow-lg backdrop-blur-md space-y-0.5"
             style={{
-              fontSize: isImmersive ? "20px" : "15px",
-              background: "rgba(10, 12, 16, 0.62)",
+              background: "rgba(10, 12, 18, 0.68)",
+              border: "1px solid rgba(255, 255, 255, 0.14)",
               textShadow: "0 1px 4px rgba(0,0,0,0.85)",
             }}
           >
-            {activeSubtitleText}
+            <div
+              className="font-semibold"
+              style={{ fontSize: isImmersive ? "20px" : "15px" }}
+            >
+              {activeSubtitleCue.primary}
+            </div>
+            {activeSubtitleCue.secondary && (
+              <div
+                className="text-white/78 font-normal"
+                style={{ fontSize: isImmersive ? "14.5px" : "12px" }}
+              >
+                {activeSubtitleCue.secondary}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Historical Danmaku Active Badge */}
+      {dmHistoryDate && !minimized && (
+        <div className="pointer-events-none absolute top-3 right-3 z-25">
+          <span className="lg-cinema px-2.5 py-1 rounded-full text-[11px] font-mono text-[#7cdbff]">
+            时光机弹幕 · {dmHistoryDate}
           </span>
         </div>
       )}
 
-      {/* Temporary 2.5x Hold Fast-Forward Pill */}
+      {/* Temporary 3.0x Hold Fast-Forward Liquid Glass Pulse Pill */}
       {tempBoost && (
         <div className="pointer-events-none absolute top-5 left-1/2 -translate-x-1/2 z-40">
-          <div className="lg-cinema px-3.5 py-1.5 rounded-full flex items-center gap-1.5 text-[12px] font-semibold">
-            <FastForward size={13.5} style={{ color: "var(--brand)" }} />
-            <span>2.5× 倍速快进</span>
+          <div className="lg-cinema px-4 py-1.5 rounded-full flex items-center gap-1.5 text-[12.5px] font-semibold animate-pulse">
+            <FastForward size={14} style={{ color: "var(--brand)" }} />
+            <span>3.0× 倍速快进中</span>
           </div>
         </div>
       )}
@@ -3557,6 +3811,29 @@ export function CinemaPlayer({
                   }}
                 >
                   <Subtitles size={15} />
+                </button>
+                <button
+                  onClick={() => {
+                    const next = !prefs.bilingual_subtitle;
+                    onUpdatePrefs({
+                      bilingual_subtitle: next,
+                      subtitle_on_video: next ? true : prefs.subtitle_on_video,
+                    });
+                    flashOsd(next ? "双语实时字幕已开启" : "已关闭双语翻译");
+                  }}
+                  title="生肉救星：实时双语对照字幕"
+                  className="w-7.5 h-7.5 rounded-full flex items-center justify-center hover:bg-white/15 pressable"
+                  style={{
+                    color: prefs.bilingual_subtitle
+                      ? "#7cdbff"
+                      : "rgba(255,255,255,0.55)",
+                  }}
+                >
+                  {translatingSubs ? (
+                    <Loader2 size={14} className="animate-spin" />
+                  ) : (
+                    <Languages size={14.5} />
+                  )}
                 </button>
                 <button
                   onClick={() => {
@@ -4366,6 +4643,19 @@ export function CinemaPlayer({
                     </button>
                   )}
 
+                  {/* External Player Handoff (mpv / PotPlayer with Stream + .ass Danmaku) */}
+                  <ExternalPlayerMenu
+                    title={displayTitle}
+                    playInfo={playInfo}
+                    danmaku={danmaku}
+                    currentTime={currentTime}
+                    onLaunched={() => {
+                      if (videoRef.current && !videoRef.current.paused) {
+                        videoRef.current.pause();
+                      }
+                    }}
+                  />
+
                   {/* Resource Export Toolkit (HD Cover / ASS Danmaku / SRT Subtitles / AI Markdown) */}
                   <div className="relative">
                     <button
@@ -4638,344 +4928,40 @@ export function CinemaPlayer({
               )}
             </div>
 
-            {/* COMPLETE INTERACTIVE COMMENT SECTION */}
-            <section
-              className={minimized ? "hidden" : "pt-4 space-y-4"}
-              style={{ borderTop: "1px solid var(--divider)" }}
-            >
-              <div className="flex items-center justify-between gap-2 flex-wrap">
-                <div className="flex items-center gap-3">
-                  <h2 className="text-[15.5px] font-bold">评论</h2>
-                  <button
-                    onClick={() => setCommentMode(3)}
-                    className="text-[12.5px] pressable"
-                    style={{
-                      color:
-                        commentMode === 3 ? "var(--brand-ink)" : "var(--fg-muted)",
-                      fontWeight: commentMode === 3 ? 600 : 400,
-                    }}
-                  >
-                    最热
-                  </button>
-                  <span style={{ color: "var(--divider)" }}>|</span>
-                  <button
-                    onClick={() => setCommentMode(2)}
-                    className="text-[12.5px] pressable"
-                    style={{
-                      color:
-                        commentMode === 2 ? "var(--brand-ink)" : "var(--fg-muted)",
-                      fontWeight: commentMode === 2 ? 600 : 400,
-                    }}
-                  >
-                    最新
-                  </button>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setCommentUpOnly((v) => !v)}
-                  className={`h-7 px-3 rounded-full text-[11.5px] font-medium pressable ${
-                    commentUpOnly ? "lg-accent-btn" : "lg-surface"
-                  }`}
-                  style={{
-                    color: commentUpOnly
-                      ? "var(--brand-ink)"
-                      : "var(--fg-secondary)",
-                  }}
-                >
-                  只看 UP 主
-                </button>
-              </div>
-
-              <form onSubmit={handleSendComment} className="space-y-2">
-                <div className="flex gap-2 items-center">
-                  <div className="lg-surface flex-1 h-10 px-3.5 rounded-full flex items-center gap-2 min-w-0">
-                    <input
-                      value={commentInput}
-                      onChange={(e) => setCommentInput(e.target.value)}
-                      placeholder="发一条友善的评论…"
-                      className="flex-1 bg-transparent text-[13px] outline-none min-w-0"
-                      style={{ color: "var(--fg)" }}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setEmoteMenuOpen((o) => !o)}
-                      title="插入 B站常用表情"
-                      className="w-7 h-7 rounded-full flex items-center justify-center hover:bg-[var(--surface-hover)] shrink-0 pressable"
-                      style={{ color: emoteMenuOpen ? "var(--brand)" : "var(--fg-secondary)" }}
-                    >
-                      <Smile size={16} />
-                    </button>
-                  </div>
-                  <button
-                    type="submit"
-                    disabled={!commentInput.trim() || sendingComment}
-                    className="lg-accent-btn h-10 px-5 rounded-full text-[13px] font-semibold flex items-center gap-1.5 pressable disabled:opacity-40 shrink-0"
-                  >
-                    <Send size={13.5} /> 发布
-                  </button>
-                </div>
-                {emoteMenuOpen && (
-                  <div className="lg-surface p-2 rounded-[14px] flex flex-wrap gap-1.5">
-                    {QUICK_EMOTES.map((em) => (
-                      <button
-                        key={em}
-                        type="button"
-                        onClick={() => setCommentInput((prev) => `${prev}${em}`)}
-                        className="px-2.5 py-1 rounded-full text-[11.5px] hover:bg-[var(--surface-hover)] pressable"
-                        style={{ color: "var(--fg-secondary)" }}
-                      >
-                        {em}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </form>
-
-              <div className="space-y-4">
-                {(commentUpOnly
-                  ? comments.filter((c) => c.is_up_owner)
-                  : comments
-                ).map((c) => {
-                  const subList = expandedReplies[c.rpid] ?? c.sub_replies;
-                  const isLiked = likedComments.has(c.rpid);
-                  return (
-                    <div
-                      key={c.rpid}
-                      className="flex items-start gap-3 pb-4"
-                      style={{ borderBottom: "1px solid var(--divider)" }}
-                    >
-                      {c.avatar && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (c.mid > 0) {
-                              onClose();
-                              onOpenUpSpace(c.mid, c.uname);
-                            }
-                          }}
-                          className="shrink-0 mt-0.5 pressable"
-                        >
-                          <img
-                            src={c.avatar}
-                            alt=""
-                            className="w-9 h-9 rounded-full object-cover"
-                          />
-                        </button>
-                      )}
-                      <div className="min-w-0 flex-1 space-y-1.5">
-                        <div className="flex items-center flex-wrap gap-2 text-[12.5px]">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (c.mid > 0) {
-                                onClose();
-                                onOpenUpSpace(c.mid, c.uname);
-                              }
-                            }}
-                            className="font-semibold hover:text-[var(--brand)]"
-                          >
-                            {c.uname}
-                          </button>
-                          {c.is_up_owner && (
-                            <span
-                              className="px-1.5 py-0.2 rounded text-[10px] font-bold text-white"
-                              style={{ background: "var(--brand)" }}
-                            >
-                              UP 主
-                            </span>
-                          )}
-                          {c.up_liked && (
-                            <span
-                              className="px-1.5 py-0.2 rounded text-[10px] font-medium"
-                              style={{
-                                background: "var(--accent-soft)",
-                                color: "var(--accent)",
-                              }}
-                            >
-                              UP 觉得很赞
-                            </span>
-                          )}
-                          <span
-                            className="text-[11px]"
-                            style={{ color: "var(--fg-muted)" }}
-                          >
-                            {formatRelativeTime(c.ctime)}
-                          </span>
-                        </div>
-                        <p className="text-[13.5px] leading-relaxed whitespace-pre-wrap break-words">
-                          {renderCommentWithEmotes(
-                            c.message,
-                            c.emotes,
-                            jumpToCommentTime,
-                          )}
-                        </p>
-                        {c.pictures && c.pictures.length > 0 && (
-                          <div className="flex flex-wrap gap-2 pt-1">
-                            {c.pictures.map((pic, pi) => (
-                              <button
-                                key={`${c.rpid}-pic-${pi}`}
-                                type="button"
-                                onClick={() =>
-                                  setLightbox({ images: c.pictures, index: pi })
-                                }
-                                className="w-22 h-22 rounded-xl overflow-hidden pressable cursor-zoom-in"
-                                style={{ background: "var(--skeleton)" }}
-                              >
-                                <img
-                                  src={pic}
-                                  alt=""
-                                  loading="lazy"
-                                  className="w-full h-full object-cover hover:scale-105 transition-transform duration-200"
-                                />
-                              </button>
-                            ))}
-                          </div>
-                        )}
-                        <div
-                          className="flex items-center gap-4 text-[12px] tabular"
-                          style={{ color: "var(--fg-muted)" }}
-                        >
-                          <button
-                            onClick={() => handleLikeComment(c.rpid)}
-                            className="flex items-center gap-1 hover:text-[var(--brand)] pressable"
-                            style={{
-                              color: isLiked ? "var(--brand)" : undefined,
-                            }}
-                          >
-                            <ThumbsUp
-                              size={12.5}
-                              fill={isLiked ? "currentColor" : "none"}
-                            />
-                            <span>
-                              {formatCount(c.likes + (isLiked ? 1 : 0))}
-                            </span>
-                          </button>
-                          <button
-                            onClick={() =>
-                              setReplyingTo({
-                                root: c.rpid,
-                                parent: c.rpid,
-                                uname: c.uname,
-                              })
-                            }
-                            className="flex items-center gap-1 hover:text-[var(--brand)]"
-                          >
-                            <MessageCircle size={12.5} /> 回复
-                          </button>
-                          <button
-                            onClick={() =>
-                              navigator.clipboard
-                                ?.writeText(c.message)
-                                .then(() => toast.success("已复制评论"))
-                            }
-                            className="flex items-center gap-1 hover:text-[var(--brand)]"
-                          >
-                            <Copy size={12} /> 复制
-                          </button>
-                          {selfMid && c.mid === selfMid && (
-                            <button
-                              onClick={() => handleDeleteOwnComment(c.rpid)}
-                              className="flex items-center gap-1 hover:text-rose-500"
-                            >
-                              <Trash2 size={12} /> 删除
-                            </button>
-                          )}
-                        </div>
-
-                        {/* Inline Reply Box */}
-                        {replyingTo?.root === c.rpid && (
-                          <form
-                            onSubmit={handleSendReply}
-                            className="flex items-center gap-2 pt-1"
-                          >
-                            <input
-                              value={replyText}
-                              onChange={(e) => setReplyText(e.target.value)}
-                              placeholder={`回复 @${replyingTo.uname}…`}
-                              autoFocus
-                              className="flex-1 h-8.5 px-3 rounded-full text-[12.5px] outline-none"
-                              style={{
-                                background: "var(--input-bg)",
-                                color: "var(--fg)",
-                              }}
-                            />
-                            <button
-                              type="submit"
-                              className="h-8.5 px-3.5 rounded-full text-[12px] font-semibold text-white pressable"
-                              style={{ background: "var(--brand)" }}
-                            >
-                              发送
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setReplyingTo(null)}
-                              className="text-[12px]"
-                              style={{ color: "var(--fg-muted)" }}
-                            >
-                              取消
-                            </button>
-                          </form>
-                        )}
-
-                        {/* Nested Sub-Replies + Expand All Button */}
-                        {subList.length > 0 && (
-                          <div
-                            className="mt-2 p-2.5 rounded-xl space-y-1.5 text-[12.5px]"
-                            style={{ background: "var(--surface)" }}
-                          >
-                            {subList.map((sr) => (
-                              <div key={sr.rpid} className="leading-snug">
-                                <span className="font-semibold mr-1.5">
-                                  {sr.uname}:
-                                </span>
-                                <span style={{ color: "var(--fg-secondary)" }}>
-                                  {renderCommentWithEmotes(
-                                    sr.message,
-                                    sr.emotes,
-                                    jumpToCommentTime,
-                                  )}
-                                </span>
-                              </div>
-                            ))}
-                            {!expandedReplies[c.rpid] &&
-                              c.replies_count > c.sub_replies.length && (
-                                <button
-                                  onClick={() => handleExpandSubReplies(c.rpid)}
-                                  className="text-[11.5px] font-medium pt-0.5"
-                                  style={{ color: "var(--brand)" }}
-                                >
-                                  展开全部 {c.replies_count} 条回复 ▾
-                                </button>
-                              )}
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-
-              {comments.length > 0 && commentsHasMore && (
-                <div
-                  ref={commentSentinelRef}
-                  className="h-12 flex items-center justify-center gap-2 text-[12px]"
-                  style={{ color: "var(--fg-muted)" }}
-                >
-                  {loadingComments ? (
-                    <>
-                      <Loader2
-                        size={13}
-                        className="animate-spin"
-                        style={{ color: "var(--brand)" }}
-                      />
-                      <span>正在自动加载更多评论…</span>
-                    </>
-                  ) : (
-                    <span className="opacity-50">继续下滑加载评论</span>
-                  )}
-                </div>
-              )}
-            </section>
+            {/* COMPLETE INTERACTIVE COMMENT SECTION (React.memo Isolated — Zero 1Hz Re-Render!) */}
+            <PlayerCommentsSection
+              minimized={minimized}
+              selfMid={selfMid}
+              comments={comments}
+              commentsHasMore={commentsHasMore}
+              loadingComments={loadingComments}
+              commentMode={commentMode}
+              commentUpOnly={commentUpOnly}
+              commentInput={commentInput}
+              sendingComment={sendingComment}
+              likedComments={likedComments}
+              expandedReplies={expandedReplies}
+              replyingTo={replyingTo}
+              replyText={replyText}
+              commentSentinelRef={commentSentinelRef}
+              renderCommentWithEmotes={renderCommentWithEmotes}
+              onSetCommentMode={setCommentMode}
+              onToggleUpOnly={() => setCommentUpOnly((v) => !v)}
+              onSetCommentInput={setCommentInput}
+              onSendComment={handleSendComment}
+              onLikeComment={handleLikeComment}
+              onDeleteOwnComment={handleDeleteOwnComment}
+              onSetReplyingTo={setReplyingTo}
+              onSetReplyText={setReplyText}
+              onSendReply={handleSendReply}
+              onExpandSubReplies={handleExpandSubReplies}
+              onJumpTime={jumpToCommentTime}
+              onOpenUpSpace={(mid, name) => {
+                onClose();
+                onOpenUpSpace(mid, name);
+              }}
+              onOpenLightbox={(images, index) => setLightbox({ images, index })}
+            />
           </div>
 
           {/* RIGHT 30% INSPECTOR COLUMN */}
@@ -5261,6 +5247,25 @@ export function CinemaPlayer({
                     </div>
                   )}
 
+                  {/* Batch Offline Cache Trigger for Multi-Episode Series */}
+                  {onEnqueueBatchCache && batchCandidates.length > 1 && (
+                    <div className="flex items-center justify-between gap-2 pb-1">
+                      <span
+                        className="text-[11.5px]"
+                        style={{ color: "var(--fg-muted)" }}
+                      >
+                        共 {batchCandidates.length} 集可离线缓存
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setBatchCacheOpen(true)}
+                        className="lg-accent-btn h-7 px-3 rounded-full text-[11.5px] font-semibold inline-flex items-center gap-1.5 pressable"
+                      >
+                        <HardDrive size={12} /> 批量缓存
+                      </button>
+                    </div>
+                  )}
+
                   {/* 1. PGC Bangumi Episodes */}
                   {bangumiSeason && (
                     <div className="space-y-1.5">
@@ -5474,9 +5479,21 @@ export function CinemaPlayer({
                 </div>
               )}
 
-              {/* Interactive Transcript + Chapters + Notes */}
+              {/* Interactive Transcript + AI Assistant + Chapters + Notes */}
               {inspectorTab === "transcript" && (
                 <div className="space-y-3">
+                  <AiAssistantPanel
+                    title={displayTitle}
+                    owner={detail?.owner_name || video.owner_name || ""}
+                    desc={bangumiSeason?.evaluate || detail?.desc || ""}
+                    subtitles={subtitles}
+                    biliSummary={biliAiSummary}
+                    hasCustomAiConfig={Boolean(
+                      prefs.ai_api_key.trim() || prefs.ai_api_base.trim(),
+                    )}
+                    onJumpTime={(sec, label) => jumpToCommentTime(sec, label)}
+                  />
+
                   <div
                     className="p-3 rounded-xl space-y-2"
                     style={{ background: "var(--surface)" }}
@@ -5789,6 +5806,16 @@ export function CinemaPlayer({
           </motion.div>
         )}
       </AnimatePresence>
+      {onEnqueueBatchCache && (
+        <BatchCacheModal
+          open={batchCacheOpen}
+          seriesTitle={seriesTitle}
+          items={batchCandidates}
+          defaultQn={prefs.default_qn || 80}
+          onClose={() => setBatchCacheOpen(false)}
+          onEnqueue={onEnqueueBatchCache}
+        />
+      )}
     </div>
   );
 }

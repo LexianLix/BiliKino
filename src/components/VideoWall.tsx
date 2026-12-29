@@ -45,6 +45,51 @@ export const ALL_PARTITIONS = [
 ];
 
 const shotCache = new Map<string, VideoshotData | null>();
+const hoverPreviewCache = new Map<string, string | null>();
+
+function useHoverVideoPreview(
+  enabled: boolean,
+  bvid: string,
+  cid: number,
+) {
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const timerRef = useRef<number | null>(null);
+  const activeRef = useRef(false);
+
+  const stopPreview = () => {
+    activeRef.current = false;
+    if (timerRef.current) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    setPreviewUrl(null);
+  };
+
+  useEffect(() => stopPreview, []);
+
+  const startPreview = () => {
+    if (!enabled || !bvid) return;
+    activeRef.current = true;
+    if (timerRef.current) window.clearTimeout(timerRef.current);
+    timerRef.current = window.setTimeout(async () => {
+      if (!activeRef.current) return;
+      if (hoverPreviewCache.has(bvid)) {
+        const cached = hoverPreviewCache.get(bvid);
+        if (activeRef.current && cached) setPreviewUrl(cached);
+        return;
+      }
+      try {
+        const url = await api.getHoverPreviewUrl(bvid, cid);
+        hoverPreviewCache.set(bvid, url || null);
+        if (activeRef.current && url) setPreviewUrl(url);
+      } catch {
+        hoverPreviewCache.set(bvid, null);
+      }
+    }, 950);
+  };
+
+  return { previewUrl, startPreview, stopPreview };
+}
 
 function useHoverVideoshot(bvid: string, cid: number, duration: number) {
   const [shot, setShot] = useState<VideoshotData | null>(null);
@@ -141,6 +186,7 @@ function BewlyCard({
   video,
   rank,
   dynamicStyle,
+  hoverVideoPreview = true,
   onPlay,
   onOpenInTab,
   onOpenUp,
@@ -152,6 +198,7 @@ function BewlyCard({
   video: VideoCard;
   rank?: number;
   dynamicStyle?: boolean;
+  hoverVideoPreview?: boolean;
   onPlay: () => void;
   onOpenInTab?: () => void;
   onOpenUp?: () => void;
@@ -165,6 +212,13 @@ function BewlyCard({
     video.cid,
     video.duration,
   );
+  const { previewUrl, startPreview, stopPreview } = useHoverVideoPreview(
+    hoverVideoPreview,
+    video.bvid,
+    video.cid,
+  );
+  const [scrubbing, setScrubbing] = useState(false);
+  const scrubIdleRef = useRef<number | null>(null);
   const relTime = video.pubdate > 0 ? formatRelativeTime(video.pubdate) : "";
 
   return (
@@ -185,8 +239,16 @@ function BewlyCard({
         }
       }}
       onContextMenu={onContextMenu}
-      onMouseEnter={start}
-      onMouseLeave={stop}
+      onMouseEnter={() => {
+        start();
+        startPreview();
+      }}
+      onMouseLeave={() => {
+        stop();
+        stopPreview();
+        setScrubbing(false);
+        if (scrubIdleRef.current) window.clearTimeout(scrubIdleRef.current);
+      }}
       className="video-tile group cursor-pointer select-none"
     >
       {/* Dynamic Header (Bili.Copilot style: avatar + name + posted time above thumbnail) */}
@@ -226,9 +288,16 @@ function BewlyCard({
         </div>
       )}
 
-      {/* Clean 16:9 Large R-Corner Liquid Glass Media Frame (20px squircle + Follow-Mouse Scrub) */}
+      {/* Clean 16:9 Large R-Corner Liquid Glass Media Frame (20px squircle + Muted Video Preview + Scrub) */}
       <div
-        onMouseMove={onMove}
+        onMouseMove={(e) => {
+          onMove(e);
+          if (previewUrl) {
+            setScrubbing(true);
+            if (scrubIdleRef.current) window.clearTimeout(scrubIdleRef.current);
+            scrubIdleRef.current = window.setTimeout(() => setScrubbing(false), 700);
+          }
+        }}
         className="lg-media-frame relative aspect-[16/9] rounded-[20px] overflow-hidden"
         style={{ background: "var(--skeleton)" }}
       >
@@ -242,8 +311,28 @@ function BewlyCard({
           />
         )}
 
+        {/* Muted Dynamic Hover Video Preview (yields immediately when scrubbing) */}
+        {previewUrl && !scrubbing && (
+          <div className="pointer-events-none absolute inset-0 bg-black">
+            <video
+              src={previewUrl}
+              autoPlay
+              muted
+              loop
+              playsInline
+              className="w-full h-full object-cover"
+            />
+            <span
+              className="absolute bottom-2 left-2 px-2 py-0.5 rounded-full text-[10px] font-medium text-white backdrop-blur-md"
+              style={{ background: "rgba(12, 16, 24, 0.68)" }}
+            >
+              静音预览
+            </span>
+          </div>
+        )}
+
         {/* Follow-Mouse Real-Time Keyframe Scrubbing */}
-        {spriteStyle && (
+        {spriteStyle && (!previewUrl || scrubbing) && (
           <div
             className="pointer-events-none absolute inset-0 bg-black"
             style={{
@@ -428,6 +517,7 @@ interface VideoWallProps {
   blockedKeywords?: string;
   minDuration?: number;
   minViews?: number;
+  hoverVideoPreview?: boolean;
   onPlayVideo: (video: VideoCard) => void;
   onOpenInTab?: (video: VideoCard) => void;
   onPopoutVideo?: (video: VideoCard) => void;
@@ -459,6 +549,7 @@ export function VideoWall({
   blockedKeywords = "",
   minDuration = 0,
   minViews = 0,
+  hoverVideoPreview = true,
   onPlayVideo,
   onOpenInTab,
   onPopoutVideo,
@@ -847,6 +938,7 @@ export function VideoWall({
               video={v}
               rank={showRankNumbers ? idx : undefined}
               dynamicStyle={dynamicStyle}
+              hoverVideoPreview={hoverVideoPreview}
               onPlay={() => onPlayVideo(v)}
               onOpenInTab={onOpenInTab ? () => onOpenInTab(v) : undefined}
               onOpenUp={

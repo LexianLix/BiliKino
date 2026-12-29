@@ -19,6 +19,7 @@ import {
   type LiveRoom,
   type LocalHistoryItem,
   type MessagesBundle,
+  type OfflineCacheProgressEvent,
   type OfflinePlayBundle,
   type PublicAccountInfo,
   type SpecialCareAlertEvent,
@@ -35,6 +36,11 @@ import {
   type VideoTabItem,
 } from "./components/TopGlassDock";
 import { FloatingNavDock } from "./components/FloatingNavDock";
+import {
+  DownloadQueueDrawer,
+  type BatchCacheTask,
+} from "./components/DownloadQueueDrawer";
+import type { BatchCacheCandidate } from "./components/player/BatchCacheModal";
 import {
   BottomAudioPill,
   type AudioQueueTrack,
@@ -181,6 +187,10 @@ export default function App() {
   const [specialCareCount, setSpecialCareCount] = useState(0);
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
+  const [batchTasks, setBatchTasks] = useState<BatchCacheTask[]>([]);
+  const [batchPaused, setBatchPaused] = useState(false);
+  const [batchDrawerOpen, setBatchDrawerOpen] = useState(false);
+  const batchRunningRef = useRef(false);
 
   const [directLiveRoom, setDirectLiveRoom] = useState<LiveRoom | null>(null);
   const [playerMinimized, setPlayerMinimized] = useState(false);
@@ -456,11 +466,176 @@ export default function App() {
       unTray = fn;
     });
 
+    let unBoss: (() => void) | null = null;
+    let unMedia: (() => void) | null = null;
+    let unCacheProg: (() => void) | null = null;
+
+    listen<boolean>("bilikino-boss-mute", (ev) => {
+      if (ev.payload) {
+        document.querySelectorAll("video, audio").forEach((m) => {
+          const media = m as HTMLMediaElement;
+          media.pause();
+          media.muted = true;
+        });
+      }
+    }).then((fn) => {
+      unBoss = fn;
+    });
+
+    listen<string>("bilikino-media-hotkey", (ev) => {
+      const action = ev.payload;
+      const aEl = audioRef.current;
+      if (aEl && aEl.src) {
+        if (action === "toggle") {
+          if (aEl.paused) aEl.play().catch(() => {});
+          else aEl.pause();
+        } else if (action === "next") {
+          setAudioIdx((idx) => idx + 1);
+        } else if (action === "prev") {
+          setAudioIdx((idx) => Math.max(0, idx - 1));
+        }
+        return;
+      }
+      const vEl = document.querySelector("video");
+      if (vEl && action === "toggle") {
+        if (vEl.paused) vEl.play().catch(() => {});
+        else vEl.pause();
+      }
+    }).then((fn) => {
+      unMedia = fn;
+    });
+
+    listen<OfflineCacheProgressEvent>("offline-cache-progress", (ev) => {
+      const p = ev.payload;
+      setBatchTasks((prev) =>
+        prev.map((t) =>
+          t.bvid === p.bvid && (t.status === "caching" || t.status === "muxing")
+            ? {
+                ...t,
+                pct: p.pct,
+                stage: p.stage,
+                status:
+                  p.status === "done"
+                    ? "done"
+                    : p.status === "error"
+                      ? "error"
+                      : p.status === "muxing"
+                        ? "muxing"
+                        : "caching",
+                error: p.error || undefined,
+              }
+            : t,
+        ),
+      );
+    }).then((fn) => {
+      unCacheProg = fn;
+    });
+
     return () => {
       unDl?.();
       unTray?.();
+      unBoss?.();
+      unMedia?.();
+      unCacheProg?.();
     };
   }, []);
+
+  // Consume startup bilibili:// or bilikino:// deep-link argument cleanly
+  useEffect(() => {
+    api
+      .consumeStartupDeepLink()
+      .then((raw) => {
+        if (!raw) return;
+        const cleaned = raw
+          .replace(/^bilikino:\/\//i, "")
+          .replace(/^bilibili:\/\/video\//i, "https://www.bilibili.com/video/")
+          .replace(/^bilibili:\/\/live\//i, "https://live.bilibili.com/");
+        if (cleaned.trim()) {
+          window.setTimeout(() => {
+            handleSmartSearchSubmit(cleaned.trim());
+          }, 500);
+        }
+      })
+      .catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Sequential Background Batch Offline Cache Queue Runner
+  const handleEnqueueBatchCache = useCallback(
+    (selected: BatchCacheCandidate[], qn: number) => {
+      if (selected.length === 0) return;
+      const added: BatchCacheTask[] = selected.map((it, idx) => ({
+        id: `${it.bvid}_${it.cid}_${Date.now()}_${idx}`,
+        bvid: it.bvid,
+        cid: it.cid,
+        title: it.title,
+        owner: it.owner,
+        coverUrl: it.coverUrl,
+        duration: it.duration,
+        qn,
+        status: "queued",
+        pct: 0,
+        stage: "等待排队…",
+      }));
+      setBatchTasks((prev) => [...added, ...prev].slice(0, 120));
+      setBatchPaused(false);
+      setBatchDrawerOpen(true);
+      toast.success(`已将 ${added.length} 集加入后台离线缓存队列`);
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (batchPaused || batchRunningRef.current) return;
+    const nextTask = batchTasks.find((t) => t.status === "queued");
+    if (!nextTask) return;
+
+    batchRunningRef.current = true;
+    setBatchTasks((prev) =>
+      prev.map((t) =>
+        t.id === nextTask.id
+          ? { ...t, status: "caching", pct: 4, stage: "准备拉取音视频流…" }
+          : t,
+      ),
+    );
+
+    api
+      .cacheVideoOffline({
+        bvid: nextTask.bvid,
+        cid: nextTask.cid,
+        title: nextTask.title,
+        owner: nextTask.owner,
+        coverUrl: nextTask.coverUrl,
+        duration: nextTask.duration,
+        qn: nextTask.qn,
+      })
+      .then(() => {
+        setBatchTasks((prev) =>
+          prev.map((t) =>
+            t.id === nextTask.id
+              ? { ...t, status: "done", pct: 100, stage: "已存入离线片库" }
+              : t,
+          ),
+        );
+      })
+      .catch((err) => {
+        setBatchTasks((prev) =>
+          prev.map((t) =>
+            t.id === nextTask.id
+              ? {
+                  ...t,
+                  status: "error",
+                  stage: "缓存失败",
+                  error: String(err),
+                }
+              : t,
+          ),
+        );
+      })
+      .finally(() => {
+        batchRunningRef.current = false;
+      });
+  }, [batchTasks, batchPaused]);
 
   const blockedUpMids = useMemo(
     () => (prefs.blocked_ups || []).map((u) => u.mid),
@@ -1538,6 +1713,15 @@ export default function App() {
           onSwitchAccount={handleSwitchAccount}
           playQueueCount={playQueue.length}
           onOpenPlayQueue={() => setPlayQueueOpen(true)}
+          batchQueueCount={
+            batchTasks.filter(
+              (t) =>
+                t.status === "queued" ||
+                t.status === "caching" ||
+                t.status === "muxing",
+            ).length
+          }
+          onOpenBatchQueue={() => setBatchDrawerOpen(true)}
           onOpenCommandPalette={() => setCmdOpen(true)}
           onOpenLogin={() => setLoginOpen(true)}
           onLogout={async () => {
@@ -1856,6 +2040,7 @@ export default function App() {
                 minViews={
                   activeTab === "recommend" ? prefs.min_rcmd_views || 0 : 0
                 }
+                hoverVideoPreview={prefs.hover_video_preview !== false}
                 onPlayVideo={(v) => handlePlayVideo(v)}
                 onOpenInTab={handleOpenInTab}
                 onPopoutVideo={handlePopoutVideo}
@@ -2122,6 +2307,7 @@ export default function App() {
               onNextMealVideo={
                 activePlayer.fromMealBox ? handleMealBlindBox : undefined
               }
+              onEnqueueBatchCache={handleEnqueueBatchCache}
               onRequireLogin={() => setLoginOpen(true)}
             />
           )}
@@ -2312,6 +2498,34 @@ export default function App() {
             onOpenSettings={() => setSettingsOpen(true)}
           />
         </Suspense>
+
+        <DownloadQueueDrawer
+          open={batchDrawerOpen}
+          tasks={batchTasks}
+          paused={batchPaused}
+          onClose={() => setBatchDrawerOpen(false)}
+          onTogglePause={() => setBatchPaused((p) => !p)}
+          onRemoveTask={(id) =>
+            setBatchTasks((prev) => prev.filter((t) => t.id !== id))
+          }
+          onRetryTask={(id) =>
+            setBatchTasks((prev) =>
+              prev.map((t) =>
+                t.id === id
+                  ? { ...t, status: "queued", pct: 0, error: undefined, stage: "重新排队中…" }
+                  : t,
+              ),
+            )
+          }
+          onClearDone={() =>
+            setBatchTasks((prev) => prev.filter((t) => t.status !== "done"))
+          }
+          onOpenOfflineLibrary={() => {
+            setBatchDrawerOpen(false);
+            if (activePlayer) setActivePlayer(null);
+            setActiveTab("library");
+          }}
+        />
 
         {/* MODALS */}
         <QrLoginModal

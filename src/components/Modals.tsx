@@ -1,4 +1,5 @@
 ﻿import { useEffect, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 import { motion, AnimatePresence } from "motion/react";
 import {
   X,
@@ -25,15 +26,18 @@ import {
   Download,
   ExternalLink,
   Trash2,
+  MonitorPlay,
 } from "lucide-react";
 import { toast } from "sonner";
 import {
   api,
   type AudioProfile,
+  type ExternalPlayersInfo,
   type FavFolder,
   type QrSession,
   type SpecialCareUp,
   type UpdateCheckResult,
+  type UpdateDownloadProgress,
   type UserPreferences,
   type UserProfile,
 } from "../lib/api";
@@ -203,6 +207,13 @@ export function SettingsModal({
   const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(
     null,
   );
+  const [updatingNow, setUpdatingNow] = useState(false);
+  const [updateProg, setUpdateProg] = useState<UpdateDownloadProgress | null>(
+    null,
+  );
+  const [extPlayers, setExtPlayers] = useState<ExternalPlayersInfo | null>(
+    null,
+  );
 
   useEffect(() => {
     if (open) {
@@ -211,8 +222,25 @@ export function SettingsModal({
         .getSpecialCareUps()
         .then(setCareUps)
         .catch(() => {});
+      api
+        .getExternalPlayers()
+        .then(setExtPlayers)
+        .catch(() => {});
     }
   }, [open, prefs]);
+
+  useEffect(() => {
+    if (!open) return;
+    const un = listen<UpdateDownloadProgress>("bilikino-update-progress", (e) => {
+      setUpdateProg(e.payload);
+      if (e.payload.done || e.payload.error) {
+        setUpdatingNow(false);
+      }
+    });
+    return () => {
+      void un.then((fn) => fn());
+    };
+  }, [open]);
 
   const commit = (patch: Partial<UserPreferences>) => {
     const next = { ...draft, ...patch };
@@ -1075,7 +1103,7 @@ export function SettingsModal({
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2 text-[13.5px] font-medium">
                   <Download size={15} style={{ color: "var(--brand)" }} />
-                  <span>版本更新（当前 v1.1.0）</span>
+                  <span>版本更新（当前 v1.3.0）</span>
                 </div>
                 <button
                   type="button"
@@ -1145,44 +1173,78 @@ export function SettingsModal({
                     </button>
                   </div>
                   {updateResult.has_update && (
-                    <div className="flex flex-wrap gap-2 pt-0.5">
-                      {(draft.update_mirror
-                        ? updateResult.mirror_setup_url
-                        : updateResult.setup_url) && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            api
-                              .openExternalUrl(
-                                draft.update_mirror
-                                  ? updateResult.mirror_setup_url
-                                  : updateResult.setup_url,
-                              )
-                              .catch(() => {})
-                          }
-                          className="lg-accent-btn h-7.5 px-3 rounded-full text-[11.5px] font-semibold"
-                        >
-                          下载安装版 (.exe)
-                        </button>
-                      )}
-                      {(draft.update_mirror
-                        ? updateResult.mirror_portable_url
-                        : updateResult.portable_url) && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            api
-                              .openExternalUrl(
-                                draft.update_mirror
-                                  ? updateResult.mirror_portable_url
-                                  : updateResult.portable_url,
-                              )
-                              .catch(() => {})
-                          }
-                          className="lg-surface h-7.5 px-3 rounded-full text-[11.5px] font-medium"
-                        >
-                          下载绿色便携版 (.zip)
-                        </button>
+                    <div className="space-y-2 pt-0.5">
+                      <div className="flex flex-wrap gap-2">
+                        {(updateResult.setup_url || updateResult.mirror_setup_url) && (
+                          <button
+                            type="button"
+                            disabled={updatingNow}
+                            onClick={async () => {
+                              setUpdatingNow(true);
+                              setUpdateProg({
+                                pct: 2,
+                                downloaded: 0,
+                                total: 0,
+                                stage: "准备下载升级安装包…",
+                                done: false,
+                                error: "",
+                              });
+                              const primary = draft.update_mirror
+                                ? updateResult.mirror_setup_url || updateResult.setup_url
+                                : updateResult.setup_url || updateResult.mirror_setup_url;
+                              const fallback = draft.update_mirror
+                                ? updateResult.setup_url
+                                : updateResult.mirror_setup_url;
+                              try {
+                                await api.downloadAndInstallUpdate(primary, fallback);
+                                toast.success("更新包下载完成，正在拉起安装程序并自动升级！");
+                              } catch (e) {
+                                toast.error(String(e));
+                                setUpdatingNow(false);
+                              }
+                            }}
+                            className="lg-accent-btn h-8 px-3.5 rounded-full text-[11.5px] font-bold inline-flex items-center gap-1.5 pressable disabled:opacity-60"
+                          >
+                            <Download size={12} />
+                            {updatingNow ? "正在下载更新…" : "应用内一键下载并升级"}
+                          </button>
+                        )}
+                        {(draft.update_mirror
+                          ? updateResult.mirror_portable_url
+                          : updateResult.portable_url) && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              api
+                                .openExternalUrl(
+                                  draft.update_mirror
+                                    ? updateResult.mirror_portable_url
+                                    : updateResult.portable_url,
+                                )
+                                .catch(() => {})
+                            }
+                            className="lg-surface h-8 px-3 rounded-full text-[11.5px] font-medium"
+                          >
+                            下载绿色便携版 (.zip)
+                          </button>
+                        )}
+                      </div>
+                      {updateProg && (updatingNow || updateProg.pct > 0) && (
+                        <div className="space-y-1">
+                          <div className="flex justify-between text-[11px]" style={{ color: "var(--fg-muted)" }}>
+                            <span>{updateProg.stage}</span>
+                            <span className="tabular font-mono">{updateProg.pct}%</span>
+                          </div>
+                          <div className="h-1.5 rounded-full overflow-hidden" style={{ background: "var(--input-bg)" }}>
+                            <div
+                              className="h-full rounded-full transition-all duration-200"
+                              style={{
+                                width: `${updateProg.pct}%`,
+                                background: "var(--brand)",
+                              }}
+                            />
+                          </div>
+                        </div>
                       )}
                     </div>
                   )}
@@ -1190,19 +1252,305 @@ export function SettingsModal({
               )}
             </div>
 
-            {/* Optional BYOK AI Digest */}
+            {/* v1.2.0 Desktop Native Power & Player Intelligence */}
+            <div
+              className="space-y-3 pt-3.5"
+              style={{ borderTop: "1px solid var(--divider)" }}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-[13.5px] font-semibold">
+                  桌面原生热键 & 观影智能增强
+                </div>
+                <button
+                  type="button"
+                  onClick={() => api.triggerBossKeyNow().catch(() => {})}
+                  className="lg-surface h-7 px-2.5 rounded-full text-[11px] font-medium pressable"
+                  style={{ color: "var(--fg-secondary)" }}
+                >
+                  测试老板键隐身
+                </button>
+              </div>
+
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <div className="text-[13px] font-medium">
+                    系统级全局老板键（任意窗口秒隐身静音）
+                  </div>
+                  <div className="text-[11.5px]" style={{ color: "var(--fg-muted)" }}>
+                    就算正在聊微信或办公，按下快捷键立即隐藏全部窗口并静音
+                  </div>
+                </div>
+                <TogglePill
+                  checked={draft.boss_key_enabled !== false}
+                  onChange={() =>
+                    commit({ boss_key_enabled: !(draft.boss_key_enabled !== false) })
+                  }
+                />
+              </div>
+
+              {draft.boss_key_enabled !== false && (
+                <div className="flex items-center justify-between gap-2 pl-2">
+                  <span className="text-[12px]" style={{ color: "var(--fg-secondary)" }}>
+                    老板键组合
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    {["Alt+Q", "Alt+H", "Control+Shift+H"].map((sc) => (
+                      <button
+                        key={sc}
+                        type="button"
+                        onClick={() => {
+                          commit({ boss_key_shortcut: sc });
+                          toast.success(`老板键已切换为 ${sc}`);
+                        }}
+                        className={`h-7 px-2.5 rounded-full text-[11px] font-mono pressable ${
+                          (draft.boss_key_shortcut || "Alt+Q") === sc
+                            ? "lg-accent-btn"
+                            : "lg-surface"
+                        }`}
+                      >
+                        {sc}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <div className="text-[13px] font-medium">
+                    全局播控快捷键（最小化也能切歌/暂停）
+                  </div>
+                  <div className="text-[11.5px]" style={{ color: "var(--fg-muted)" }}>
+                    Ctrl+Alt+Space 播放/暂停 · Ctrl+Alt+←/→ 切换上下首
+                  </div>
+                </div>
+                <TogglePill
+                  checked={draft.media_hotkeys_enabled !== false}
+                  onChange={() =>
+                    commit({
+                      media_hotkeys_enabled: !(draft.media_hotkeys_enabled !== false),
+                    })
+                  }
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <div className="text-[13px] font-medium">
+                    首页视频卡片悬停动态静音预览
+                  </div>
+                  <div className="text-[11.5px]" style={{ color: "var(--fg-muted)" }}>
+                    鼠标悬停 1 秒自动静音播放低码率片段（移动鼠标即切回扫帧）
+                  </div>
+                </div>
+                <TogglePill
+                  checked={draft.hover_video_preview !== false}
+                  onChange={() =>
+                    commit({
+                      hover_video_preview: !(draft.hover_video_preview !== false),
+                    })
+                  }
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <div className="text-[13px] font-medium">
+                    默认开启实时双语对照字幕
+                  </div>
+                  <div className="text-[11.5px]" style={{ color: "var(--fg-muted)" }}>
+                    外语视频自动将 CC 字幕翻译为中文双语同屏并本地缓存
+                  </div>
+                </div>
+                <TogglePill
+                  checked={Boolean(draft.bilingual_subtitle)}
+                  onChange={() =>
+                    commit({ bilingual_subtitle: !draft.bilingual_subtitle })
+                  }
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <div className="text-[13px] font-medium">
+                    播放卡顿自动无感切换高速 CDN
+                  </div>
+                  <div className="text-[11.5px]" style={{ color: "var(--fg-muted)" }}>
+                    缓冲超时自动切换下一条非 PCDN 官方镜像节点，告别转圈
+                  </div>
+                </div>
+                <TogglePill
+                  checked={draft.auto_cdn_failover !== false}
+                  onChange={() =>
+                    commit({
+                      auto_cdn_failover: !(draft.auto_cdn_failover !== false),
+                    })
+                  }
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <div className="text-[13px] font-medium">
+                    智能防挡人像弹幕（官方 WebMask）
+                  </div>
+                  <div className="text-[11.5px]" style={{ color: "var(--fg-muted)" }}>
+                    自动解析 B 站原生人像蒙版，让弹幕从人物背后丝滑穿过
+                  </div>
+                </div>
+                <TogglePill
+                  checked={draft.danmaku_smart_mask !== false}
+                  onChange={() =>
+                    commit({
+                      danmaku_smart_mask: !(draft.danmaku_smart_mask !== false),
+                    })
+                  }
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <div className="text-[13px] font-medium">
+                    开机自启动（当前 Windows 用户）
+                  </div>
+                  <div className="text-[11.5px]" style={{ color: "var(--fg-muted)" }}>
+                    随系统登录自动启动 BiliKino（免管理员权限）
+                  </div>
+                </div>
+                <TogglePill
+                  checked={Boolean(draft.launch_at_startup)}
+                  onChange={async () => {
+                    const next = !draft.launch_at_startup;
+                    try {
+                      await api.setAutostartEnabled(next);
+                      commit({ launch_at_startup: next });
+                      toast.success(next ? "已开启 Windows 开机自启" : "已关闭开机自启");
+                    } catch (e) {
+                      toast.error(String(e));
+                    }
+                  }}
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <div className="text-[13px] font-medium">
+                    注册 bilibili:// 与 bilikino:// 协议唤起
+                  </div>
+                  <div className="text-[11.5px]" style={{ color: "var(--fg-muted)" }}>
+                    点击外部 B 站协议链接直接唤起 BiliKino 播放
+                  </div>
+                </div>
+                <TogglePill
+                  checked={Boolean(draft.protocol_handler_enabled)}
+                  onChange={async () => {
+                    const next = !draft.protocol_handler_enabled;
+                    try {
+                      await api.setProtocolHandlerEnabled(next);
+                      commit({ protocol_handler_enabled: next });
+                      toast.success(
+                        next
+                          ? "已注册 bilibili:// 与 bilikino:// 协议唤起"
+                          : "已注销协议关联",
+                      );
+                    } catch (e) {
+                      toast.error(String(e));
+                    }
+                  }}
+                />
+              </div>
+            </div>
+
+            {/* External Player Integration (mpv / PotPlayer) */}
             <div
               className="space-y-2.5 pt-3.5"
               style={{ borderTop: "1px solid var(--divider)" }}
             >
-              <div className="flex items-center gap-2 text-[13.5px] font-medium">
-                <Sparkles size={15} style={{ color: "var(--brand)" }} />
-                <span>AI 深度章节精读（可选 BYOK，不填也可本地生成）</span>
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-[13.5px] font-medium">
+                  <MonitorPlay size={15} style={{ color: "var(--brand)" }} />
+                  <span>外置播放器联动（mpv / PotPlayer）</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const p = await api.pickExternalPlayerExe().catch(() => null);
+                    if (p) {
+                      commit({ external_player_path: p });
+                      toast.success("已保存自定义外置播放器路径");
+                    }
+                  }}
+                  className="lg-surface h-7 px-2.5 rounded-full text-[11px] font-medium pressable"
+                >
+                  选择播放器 .exe
+                </button>
+              </div>
+              <div className="text-[11.5px] space-y-0.5" style={{ color: "var(--fg-muted)" }}>
+                <div>
+                  mpv：{extPlayers?.mpv_path ? `✅ ${extPlayers.mpv_path}` : "未自动检测到"}
+                </div>
+                <div>
+                  PotPlayer：{extPlayers?.potplayer_path ? `✅ ${extPlayers.potplayer_path}` : "未自动检测到"}
+                </div>
+              </div>
+              <input
+                value={draft.external_player_path || ""}
+                onChange={(e) => commit({ external_player_path: e.target.value })}
+                placeholder="可选：手动指定 mpv.exe / PotPlayerMini64.exe 完整路径"
+                className="w-full h-8.5 px-3 rounded-xl text-[12px] outline-none"
+                style={{
+                  background: "var(--input-bg)",
+                  color: "var(--fg)",
+                }}
+              />
+            </div>
+
+            {/* Optional BYOK AI Video Q&A Assistant & Digest */}
+            <div
+              className="space-y-2.5 pt-3.5"
+              style={{ borderTop: "1px solid var(--divider)" }}
+            >
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="flex items-center gap-2 text-[13.5px] font-medium">
+                  <Sparkles size={15} style={{ color: "var(--brand)" }} />
+                  <span>AI 看片助手 & 章节精读（支持本地 Ollama）</span>
+                </div>
+                <div className="flex items-center gap-1 text-[10.5px]">
+                  {[
+                    {
+                      label: "DeepSeek",
+                      base: "https://api.deepseek.com/v1",
+                      model: "deepseek-chat",
+                    },
+                    {
+                      label: "OpenAI",
+                      base: "https://api.openai.com/v1",
+                      model: "gpt-4o-mini",
+                    },
+                    {
+                      label: "本地 Ollama",
+                      base: "http://localhost:11434/v1",
+                      model: "qwen2.5:7b",
+                    },
+                  ].map((p) => (
+                    <button
+                      key={p.label}
+                      type="button"
+                      onClick={() =>
+                        commit({ ai_api_base: p.base, ai_model: p.model })
+                      }
+                      className="lg-surface h-6.5 px-2 rounded-full font-medium pressable"
+                      style={{ color: "var(--fg-secondary)" }}
+                    >
+                      {p.label}
+                    </button>
+                  ))}
+                </div>
               </div>
               <input
                 value={draft.ai_api_base}
                 onChange={(e) => commit({ ai_api_base: e.target.value })}
-                placeholder="API Base URL（如 https://api.openai.com/v1）"
+                placeholder="API Base URL（如 https://api.deepseek.com/v1 或 http://localhost:11434/v1）"
                 className="w-full h-9 px-3 rounded-xl text-[12.5px] outline-none"
                 style={{
                   background: "var(--input-bg)",
@@ -1214,7 +1562,7 @@ export function SettingsModal({
                   type="password"
                   value={draft.ai_api_key}
                   onChange={(e) => commit({ ai_api_key: e.target.value })}
-                  placeholder="API Key"
+                  placeholder="API Key（本地 Ollama 可留空）"
                   className="h-9 px-3 rounded-xl text-[12.5px] outline-none"
                   style={{
                     background: "var(--input-bg)",
@@ -1224,7 +1572,7 @@ export function SettingsModal({
                 <input
                   value={draft.ai_model}
                   onChange={(e) => commit({ ai_model: e.target.value })}
-                  placeholder="模型名（如 gpt-4o-mini）"
+                  placeholder="模型名（如 deepseek-chat / qwen2.5:7b）"
                   className="h-9 px-3 rounded-xl text-[12.5px] outline-none"
                   style={{
                     background: "var(--input-bg)",

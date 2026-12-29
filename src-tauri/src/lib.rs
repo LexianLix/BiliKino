@@ -12,19 +12,80 @@ use bili::extras::{
     detect_ffmpeg_path, OfflineCacheView, OfflinePlayBundle, SpecialCareAlertEvent,
     UpdateCheckResult, VideoNoteView,
 };
+use bili::live_recorder::{LiveRecordResult, LiveRecorderManager, LiveRecorderStatus};
 use bili::live_ws::LiveWsManager;
 use bili::store::{
     EpisodeResume, LocalHistoryItem, PublicAccountInfo, SeriesSkipRule, SpecialCareUp, StateStore,
     UserPreferences, VideoBookmark, WindowBounds,
 };
-use std::sync::Arc;
+use bili::v120::{
+    set_windows_autostart, set_windows_protocol_handler, EmotePackage, TranslatedCue,
+    WatchAnalyticsSummary, WhisperMessage, WhisperSession,
+};
+use bili::v130::{
+    detect_external_players, download_and_launch_update, launch_external_player_exe, AiChatMessage,
+    DanmakuMaskFrame, DanmakuMaskIndex, ExternalPlayersInfo, WebMaskManager,
+};
+use std::str::FromStr;
+use std::sync::{Arc, Mutex as StdMutex};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
 struct AppState {
     bili: Arc<BiliClient>,
     live_ws: Arc<LiveWsManager>,
+    live_rec: Arc<LiveRecorderManager>,
+    web_mask: Arc<WebMaskManager>,
+    boss_shortcut: Arc<StdMutex<Option<Shortcut>>>,
+    startup_deep_link: Arc<StdMutex<Option<String>>>,
+}
+
+fn sync_global_shortcuts(app: &AppHandle, prefs: &UserPreferences, boss_slot: &Arc<StdMutex<Option<Shortcut>>>) {
+    let gs = app.global_shortcut();
+    let _ = gs.unregister_all();
+    let mut parsed_boss = None;
+    if prefs.boss_key_enabled {
+        let raw = if prefs.boss_key_shortcut.trim().is_empty() {
+            "Alt+Q"
+        } else {
+            prefs.boss_key_shortcut.trim()
+        };
+        if let Ok(sc) = Shortcut::from_str(raw) {
+            if gs.register(sc).is_ok() {
+                parsed_boss = Some(sc);
+            }
+        }
+    }
+    if let Ok(mut guard) = boss_slot.lock() {
+        *guard = parsed_boss;
+    }
+    if prefs.media_hotkeys_enabled {
+        for combo in ["Control+Alt+Space", "Control+Alt+ArrowRight", "Control+Alt+ArrowLeft"] {
+            if let Ok(sc) = Shortcut::from_str(combo) {
+                let _ = gs.register(sc);
+            }
+        }
+    }
+}
+
+fn handle_boss_key_toggle(app: &AppHandle) {
+    let any_visible = app
+        .webview_windows()
+        .values()
+        .any(|w| w.is_visible().unwrap_or(false));
+    if any_visible {
+        let _ = app.emit("bilikino-boss-mute", true);
+        for (_, w) in app.webview_windows() {
+            let _ = w.hide();
+        }
+    } else if let Some(main_w) = app.get_webview_window("main") {
+        let _ = main_w.show();
+        let _ = main_w.unminimize();
+        let _ = main_w.set_focus();
+        let _ = app.emit("bilikino-boss-mute", false);
+    }
 }
 
 #[tauri::command]
@@ -216,6 +277,7 @@ async fn get_play_info(
     qn: u64,
     allow_av1: Option<bool>,
     allow_hevc: Option<bool>,
+    cdn_offset: Option<usize>,
 ) -> Result<PlayInfo, String> {
     state
         .bili
@@ -225,6 +287,7 @@ async fn get_play_info(
             qn,
             allow_av1.unwrap_or(false),
             allow_hevc.unwrap_or(false),
+            cdn_offset.unwrap_or(0),
         )
         .await
 }
@@ -675,6 +738,7 @@ async fn get_pgc_play_info(
     qn: u64,
     allow_av1: Option<bool>,
     allow_hevc: Option<bool>,
+    cdn_offset: Option<usize>,
 ) -> Result<PlayInfo, String> {
     state
         .bili
@@ -684,6 +748,7 @@ async fn get_pgc_play_info(
             qn,
             allow_av1.unwrap_or(false),
             allow_hevc.unwrap_or(false),
+            cdn_offset.unwrap_or(0),
         )
         .await
 }
@@ -1033,6 +1098,7 @@ async fn save_prefs(
         };
         apply_native_backdrop(&window, mode, prefs.theme == "dark", prefs.glass_opacity);
     }
+    sync_global_shortcuts(&app, &prefs, &state.boss_shortcut);
     state.bili.save_prefs(prefs).await;
     Ok(())
 }
@@ -1260,10 +1326,345 @@ async fn open_popout_window(
     Ok(label)
 }
 
+/* ---------------- v1.2.0 Flagship Commands ---------------- */
+
+#[tauri::command]
+async fn get_danmaku_history_dates(
+    state: State<'_, AppState>,
+    cid: u64,
+    month: String,
+) -> Result<Vec<String>, String> {
+    state.bili.fetch_danmaku_history_dates(cid, &month).await
+}
+
+#[tauri::command]
+async fn get_danmaku_history(
+    state: State<'_, AppState>,
+    cid: u64,
+    date: String,
+) -> Result<Vec<DanmakuItem>, String> {
+    state.bili.fetch_danmaku_history(cid, &date).await
+}
+
+#[tauri::command]
+async fn get_reply_emotes(state: State<'_, AppState>) -> Result<Vec<EmotePackage>, String> {
+    Ok(state.bili.fetch_reply_emotes().await)
+}
+
+#[tauri::command]
+async fn get_whisper_sessions(state: State<'_, AppState>) -> Result<Vec<WhisperSession>, String> {
+    state.bili.fetch_whisper_sessions().await
+}
+
+#[tauri::command]
+async fn get_whisper_messages(
+    state: State<'_, AppState>,
+    talker_id: u64,
+    session_type: Option<u8>,
+) -> Result<Vec<WhisperMessage>, String> {
+    state
+        .bili
+        .fetch_whisper_messages(talker_id, session_type.unwrap_or(1))
+        .await
+}
+
+#[tauri::command]
+async fn send_whisper_message(
+    state: State<'_, AppState>,
+    receiver_id: u64,
+    content: String,
+) -> Result<String, String> {
+    state.bili.send_whisper_message(receiver_id, &content).await
+}
+
+#[tauri::command]
+async fn translate_subtitles(
+    state: State<'_, AppState>,
+    bvid: String,
+    cid: u64,
+    cues: Vec<SubtitleCue>,
+    target_lang: Option<String>,
+) -> Result<Vec<TranslatedCue>, String> {
+    state
+        .bili
+        .translate_subtitles(
+            &bvid,
+            cid,
+            cues,
+            target_lang.as_deref().unwrap_or("zh-CN"),
+        )
+        .await
+}
+
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+async fn record_watch_session(
+    state: State<'_, AppState>,
+    bvid: String,
+    title: String,
+    up_mid: u64,
+    up_name: String,
+    tag: String,
+    duration_sec: u64,
+) -> Result<(), String> {
+    state
+        .bili
+        .record_watch_session(bvid, title, up_mid, up_name, tag, duration_sec)
+        .await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn get_watch_analytics(state: State<'_, AppState>) -> Result<WatchAnalyticsSummary, String> {
+    Ok(state.bili.get_watch_analytics().await)
+}
+
+#[tauri::command]
+async fn get_hover_preview_url(
+    state: State<'_, AppState>,
+    bvid: String,
+    cid: u64,
+) -> Result<String, String> {
+    state.bili.fetch_hover_preview_url(&bvid, cid).await
+}
+
+#[tauri::command]
+async fn start_live_record(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    room_id: u64,
+    title: String,
+    stream_url: String,
+) -> Result<String, String> {
+    state
+        .live_rec
+        .start_record(app, room_id, title, stream_url)
+        .await
+}
+
+#[tauri::command]
+async fn stop_live_record(
+    state: State<'_, AppState>,
+    room_id: u64,
+) -> Result<LiveRecordResult, String> {
+    state.live_rec.stop_record(room_id).await
+}
+
+#[tauri::command]
+async fn get_live_recorder_status(
+    state: State<'_, AppState>,
+    room_id: u64,
+) -> Result<LiveRecorderStatus, String> {
+    Ok(state.live_rec.status(room_id).await)
+}
+
+#[tauri::command]
+async fn start_live_replay_buffer(
+    state: State<'_, AppState>,
+    room_id: u64,
+    stream_url: String,
+) -> Result<(), String> {
+    state.live_rec.start_replay_buffer(room_id, stream_url).await
+}
+
+#[tauri::command]
+async fn stop_live_replay_buffer(
+    state: State<'_, AppState>,
+    room_id: u64,
+) -> Result<(), String> {
+    state.live_rec.stop_replay_buffer(room_id).await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn save_live_replay_clip(
+    state: State<'_, AppState>,
+    room_id: u64,
+    title: String,
+    copy_to_clipboard: Option<bool>,
+) -> Result<LiveRecordResult, String> {
+    state
+        .live_rec
+        .save_replay_clip(room_id, title, copy_to_clipboard.unwrap_or(true))
+        .await
+}
+
+#[tauri::command]
+fn set_autostart_enabled(enable: bool) -> Result<bool, String> {
+    set_windows_autostart(enable)
+}
+
+#[tauri::command]
+fn set_protocol_handler_enabled(enable: bool) -> Result<bool, String> {
+    set_windows_protocol_handler(enable)
+}
+
+#[tauri::command]
+fn consume_startup_deep_link(state: State<'_, AppState>) -> Option<String> {
+    state.startup_deep_link.lock().ok().and_then(|mut g| g.take())
+}
+
+#[tauri::command]
+fn trigger_boss_key_now(app: AppHandle) {
+    handle_boss_key_toggle(&app);
+}
+
+/* ==================== v1.3.0 Flagship Commands ==================== */
+
+#[tauri::command]
+async fn init_danmaku_mask(
+    state: State<'_, AppState>,
+    bvid: String,
+    cid: u64,
+) -> Result<DanmakuMaskIndex, String> {
+    state.web_mask.init_mask(&state.bili, &bvid, cid).await
+}
+
+#[tauri::command]
+async fn get_danmaku_mask_segment(
+    state: State<'_, AppState>,
+    cid: u64,
+    seg_idx: usize,
+) -> Result<Vec<DanmakuMaskFrame>, String> {
+    state
+        .web_mask
+        .fetch_segment(&state.bili.http, cid, seg_idx)
+        .await
+}
+
+#[tauri::command]
+async fn get_external_players(state: State<'_, AppState>) -> Result<ExternalPlayersInfo, String> {
+    let custom = state.bili.get_prefs().await.external_player_path;
+    Ok(detect_external_players(&custom))
+}
+
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+async fn launch_external_player(
+    state: State<'_, AppState>,
+    kind: String,
+    title: String,
+    video_url: String,
+    audio_url: Option<String>,
+    ass_content: Option<String>,
+    start_sec: Option<f64>,
+) -> Result<String, String> {
+    let custom = state.bili.get_prefs().await.external_player_path;
+    let aud = audio_url.unwrap_or_default();
+    let ass = ass_content.unwrap_or_default();
+    let st = start_sec.unwrap_or(0.0);
+    // For PotPlayer (which lacks --referrer CLI flag), route upstream URL through our local Axum Referer proxy!
+    let effective_video = if kind == "potplayer"
+        && (video_url.starts_with("https://") || video_url.starts_with("http://"))
+        && !video_url.starts_with("http://127.0.0.1:")
+    {
+        state.bili.proxy.media_url(&video_url)
+    } else {
+        video_url
+    };
+    tokio::task::spawn_blocking(move || {
+        launch_external_player_exe(&kind, &custom, &title, &effective_video, &aud, &ass, st)
+    })
+    .await
+    .map_err(|e| format!("启动外置播放器线程异常: {}", e))?
+}
+
+#[tauri::command]
+fn pick_external_player_exe() -> Result<Option<String>, String> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let ps = "Add-Type -AssemblyName System.Windows.Forms;\
+                  $d = New-Object System.Windows.Forms.OpenFileDialog;\
+                  $d.Filter = '播放器可执行文件 (*.exe)|*.exe|所有文件 (*.*)|*.*';\
+                  if ($d.ShowDialog() -eq 'OK') { Write-Output $d.FileName }";
+        let out = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-STA", "-WindowStyle", "Hidden", "-Command", ps])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .map_err(|e| format!("打开文件选择器失败: {}", e))?;
+        let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if s.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(s))
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    Ok(None)
+}
+
+#[tauri::command]
+async fn ask_ai_video_assistant(
+    state: State<'_, AppState>,
+    title: String,
+    owner: String,
+    context_text: String,
+    history: Vec<AiChatMessage>,
+    question: String,
+) -> Result<String, String> {
+    state
+        .bili
+        .ask_ai_video_assistant(&title, &owner, &context_text, history, &question)
+        .await
+}
+
+#[tauri::command]
+async fn download_and_install_update(
+    app: AppHandle,
+    primary_url: String,
+    fallback_url: Option<String>,
+) -> Result<String, String> {
+    download_and_launch_update(app, primary_url, fallback_url.unwrap_or_default()).await
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let boss_shortcut: Arc<StdMutex<Option<Shortcut>>> = Arc::new(StdMutex::new(None));
+    let boss_for_handler = boss_shortcut.clone();
+
+    let startup_arg = std::env::args().skip(1).find(|a| {
+        let lower = a.to_lowercase();
+        lower.starts_with("bilikino://")
+            || lower.starts_with("bilibili://")
+            || lower.contains("bilibili.com")
+            || lower.starts_with("bv")
+    });
+    let startup_deep_link = Arc::new(StdMutex::new(startup_arg));
+
     tauri::Builder::default()
-        .setup(|app| {
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(move |app, shortcut, event| {
+                    if event.state != ShortcutState::Pressed {
+                        return;
+                    }
+                    let is_boss = boss_for_handler
+                        .lock()
+                        .ok()
+                        .and_then(|g| *g)
+                        .map(|b| b == *shortcut)
+                        .unwrap_or(false);
+                    if is_boss {
+                        handle_boss_key_toggle(app);
+                        return;
+                    }
+                    if Shortcut::from_str("Control+Alt+Space").ok().as_ref() == Some(shortcut) {
+                        let _ = app.emit("bilikino-media-hotkey", "toggle");
+                    } else if Shortcut::from_str("Control+Alt+ArrowRight").ok().as_ref()
+                        == Some(shortcut)
+                    {
+                        let _ = app.emit("bilikino-media-hotkey", "next");
+                    } else if Shortcut::from_str("Control+Alt+ArrowLeft").ok().as_ref()
+                        == Some(shortcut)
+                    {
+                        let _ = app.emit("bilikino-media-hotkey", "prev");
+                    }
+                })
+                .build(),
+        )
+        .setup(move |app| {
             let proxy = tauri::async_runtime::block_on(proxy::start_proxy_server());
             let bili = Arc::new(BiliClient::new(proxy));
             let initial_prefs = tauri::async_runtime::block_on(bili.get_prefs());
@@ -1292,7 +1693,10 @@ pub fn run() {
                     initial_prefs.glass_opacity,
                 );
             }
+            sync_global_shortcuts(app.handle(), &initial_prefs, &boss_shortcut);
             let live_ws = Arc::new(LiveWsManager::new());
+            let live_rec = Arc::new(LiveRecorderManager::new());
+            let web_mask = Arc::new(WebMaskManager::new());
             let bili_radar = bili.clone();
             let app_radar = app.handle().clone();
             tauri::async_runtime::spawn(async move {
@@ -1302,7 +1706,14 @@ pub fn run() {
                     tokio::time::sleep(std::time::Duration::from_secs(90)).await;
                 }
             });
-            app.manage(AppState { bili, live_ws });
+            app.manage(AppState {
+                bili,
+                live_ws,
+                live_rec,
+                web_mask,
+                boss_shortcut,
+                startup_deep_link,
+            });
 
             // Native Windows System Tray Icon (show / toggle audio / quit)
             let show_i = MenuItem::with_id(app, "show", "打开 BiliKino 主窗口", true, None::<&str>)?;
@@ -1478,6 +1889,33 @@ pub fn run() {
             check_app_update,
             open_external_url,
             open_popout_window,
+            get_danmaku_history_dates,
+            get_danmaku_history,
+            get_reply_emotes,
+            get_whisper_sessions,
+            get_whisper_messages,
+            send_whisper_message,
+            translate_subtitles,
+            record_watch_session,
+            get_watch_analytics,
+            get_hover_preview_url,
+            start_live_record,
+            stop_live_record,
+            get_live_recorder_status,
+            start_live_replay_buffer,
+            stop_live_replay_buffer,
+            save_live_replay_clip,
+            set_autostart_enabled,
+            set_protocol_handler_enabled,
+            consume_startup_deep_link,
+            trigger_boss_key_now,
+            init_danmaku_mask,
+            get_danmaku_mask_segment,
+            get_external_players,
+            launch_external_player,
+            pick_external_player_exe,
+            ask_ai_video_assistant,
+            download_and_install_update,
         ])
         .run(tauri::generate_context!())
         .expect("error while running BiliKino");
