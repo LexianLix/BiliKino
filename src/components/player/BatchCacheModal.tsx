@@ -1,4 +1,5 @@
 import { memo, useEffect, useMemo, useState } from "react";
+import { createPortal } from "react-dom";
 import { Check, HardDrive, Layers, X } from "lucide-react";
 import { api } from "../../lib/api";
 import { formatDuration } from "../../lib/format";
@@ -68,10 +69,10 @@ export const BatchCacheModal = memo(function BatchCacheModal({
     });
   };
 
-  return (
+  return createPortal(
     <div
       onClick={onClose}
-      className="fixed inset-0 z-[120] flex items-center justify-center p-4"
+      className="fixed inset-0 z-[9990] flex items-center justify-center p-4"
       style={{
         background: "rgba(8, 12, 20, 0.45)",
         backdropFilter: "blur(8px)",
@@ -245,6 +246,7 @@ export const BatchCacheModal = memo(function BatchCacheModal({
           </div>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 });

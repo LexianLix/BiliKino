@@ -20,6 +20,7 @@ interface MultiScreenViewProps {
   open: boolean;
   initialRooms: LiveRoom[];
   suggestedRooms: LiveRoom[];
+  volume?: number;
   onExpandRoom: (room: LiveRoom) => void;
   onClose: () => void;
 }
@@ -27,6 +28,8 @@ interface MultiScreenViewProps {
 function LiveTilePlayer({
   room,
   muted,
+  volume,
+  qn,
   onHoverFocus,
   onToggleMute,
   onExpand,
@@ -34,6 +37,8 @@ function LiveTilePlayer({
 }: {
   room: LiveRoom;
   muted: boolean;
+  volume: number;
+  qn: number;
   onHoverFocus: () => void;
   onToggleMute: () => void;
   onExpand: () => void;
@@ -51,10 +56,11 @@ function LiveTilePlayer({
     setErr(null);
     (async () => {
       try {
-        const info = await api.getLivePlayInfo(room.room_id, 10000);
+        const info = await api.getLivePlayInfo(room.room_id, qn);
         if (!alive) return;
         const el = videoRef.current;
         if (!el) return;
+        el.volume = Math.max(0, Math.min(1, volume));
         hlsRef.current?.destroy();
         const { default: Hls } = await import("hls.js");
         if (!alive) return;
@@ -87,13 +93,15 @@ function LiveTilePlayer({
       hlsRef.current?.destroy();
       hlsRef.current = null;
     };
-  }, [room.room_id, reloadKey]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [room.room_id, reloadKey, qn]);
 
   useEffect(() => {
     if (videoRef.current) {
       videoRef.current.muted = muted;
+      videoRef.current.volume = Math.max(0, Math.min(1, volume));
     }
-  }, [muted]);
+  }, [muted, volume]);
 
   return (
     <div
@@ -184,6 +192,7 @@ export function MultiScreenView({
   open,
   initialRooms,
   suggestedRooms,
+  volume = 0.85,
   onExpandRoom,
   onClose,
 }: MultiScreenViewProps) {
@@ -192,6 +201,7 @@ export function MultiScreenView({
     initialRooms[0]?.room_id || 0,
   );
   const [hoverAudio, setHoverAudio] = useState(true);
+  const [tileQn, setTileQn] = useState<number>(400); // Default 400 (蓝光/省带宽) for smooth multi-stream
   const [roomInput, setRoomInput] = useState("");
   const [adding, setAdding] = useState(false);
 
@@ -281,6 +291,29 @@ export function MultiScreenView({
                 <span>鼠标悬停自动切音：{hoverAudio ? "开" : "关"}</span>
               </button>
 
+              <div className="lg-cinema h-9.5 p-1 rounded-full flex items-center gap-0.5 text-[11.5px]">
+                {(
+                  [
+                    [10000, "原画"],
+                    [400, "蓝光"],
+                    [150, "高清省流"],
+                  ] as const
+                ).map(([q, label]) => (
+                  <button
+                    key={q}
+                    onClick={() => setTileQn(q)}
+                    className="h-7.5 px-2.5 rounded-full pressable"
+                    style={{
+                      background:
+                        tileQn === q ? "rgba(0, 174, 236, 0.34)" : "transparent",
+                      color: tileQn === q ? "#7cdbff" : "rgba(255,255,255,0.72)",
+                    }}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
               <form onSubmit={handleAddByInput} className="lg-cinema h-9.5 px-3 rounded-full flex items-center gap-2">
                 <input
                   value={roomInput}
@@ -353,6 +386,8 @@ export function MultiScreenView({
                   key={r.room_id}
                   room={r}
                   muted={activeAudioRoomId !== r.room_id}
+                  volume={volume}
+                  qn={tileQn}
                   onHoverFocus={() => {
                     if (hoverAudio) setActiveAudioRoomId(r.room_id);
                   }}

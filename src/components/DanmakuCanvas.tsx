@@ -64,19 +64,119 @@ interface ActiveBullet {
   velocity: number;
   remaining: number;
   mine?: boolean;
+  sprite: HTMLCanvasElement;
+  spriteW: number;
+  spriteH: number;
+  padX: number;
+  padY: number;
 }
+
+const FONT_FAMILY =
+  '"SF Pro Display", "PingFang SC", "Microsoft YaHei UI", "Segoe UI", sans-serif';
+const MAX_ACTIVE_BULLETS = 160;
 
 function normalizeForMerge(text: string): string {
   const clean = text
     .trim()
     .toLowerCase()
     .replace(/[\s!！?？。,.，~～·…]+/g, "");
-  // Collapse spam like "哈哈哈哈哈哈" -> "哈哈" or "2333333" -> "233"
   if (/^(哈)+$/.test(clean) && clean.length >= 2) return "哈哈";
   if (/^23+$/.test(clean) && clean.length >= 3) return "233";
   if (/^6+$/.test(clean) && clean.length >= 2) return "666";
   if (/^[wW]+$/.test(clean) && clean.length >= 2) return "www";
   return clean;
+}
+
+/**
+ * Pre-rasterize a single bullet (text + crisp dark stroke + optional ×N pill / mine highlight)
+ * into an offscreen Canvas sprite ONCE on spawn.
+ * The main 165Hz+ animation loop then only calls GPU-accelerated `ctx.drawImage`,
+ * eliminating per-frame `strokeText`, `shadowBlur`, `measureText`, and layout reflows!
+ */
+function rasterizeBulletSprite(
+  measureCtx: CanvasRenderingContext2D,
+  text: string,
+  count: number,
+  color: string,
+  fontSize: number,
+  dpr: number,
+  mine?: boolean,
+): {
+  sprite: HTMLCanvasElement;
+  textWidth: number;
+  spriteW: number;
+  spriteH: number;
+  padX: number;
+  padY: number;
+} {
+  const font = `600 ${fontSize}px ${FONT_FAMILY}`;
+  measureCtx.font = font;
+  const baseTextW = Math.ceil(measureCtx.measureText(text).width);
+  const badgeText = count > 1 ? ` ×${count}` : "";
+  const badgeW = badgeText
+    ? Math.ceil(measureCtx.measureText(badgeText).width) + 6
+    : 0;
+  const contentW = baseTextW + badgeW;
+
+  const padX = count > 1 ? 14 : mine ? 11 : 6;
+  const padY = count > 1 ? 7 : mine ? 6 : 5;
+  const spriteW = Math.ceil(contentW + padX * 2);
+  const spriteH = Math.ceil(fontSize * 1.24 + padY * 2);
+
+  const sprite = document.createElement("canvas");
+  sprite.width = Math.max(1, Math.ceil(spriteW * dpr));
+  sprite.height = Math.max(1, Math.ceil(spriteH * dpr));
+
+  const sctx = sprite.getContext("2d");
+  if (sctx) {
+    sctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    sctx.font = font;
+    sctx.textBaseline = "top";
+    sctx.lineJoin = "round";
+    sctx.miterLimit = 2;
+
+    if (count > 1) {
+      const pillH = fontSize + 8;
+      const pillY = Math.max(1, padY - 3);
+      sctx.fillStyle = "rgba(18, 20, 28, 0.62)";
+      sctx.beginPath();
+      sctx.roundRect(2, pillY, spriteW - 4, pillH, pillH / 2);
+      sctx.fill();
+      sctx.strokeStyle = "rgba(255, 255, 255, 0.26)";
+      sctx.lineWidth = 1;
+      sctx.stroke();
+    }
+
+    // Crisp outline stroke (rendered once, zero per-frame shadowBlur penalty!)
+    sctx.lineWidth = Math.max(2.4, fontSize * 0.13);
+    sctx.strokeStyle = "rgba(0, 0, 0, 0.82)";
+    sctx.strokeText(text, padX, padY);
+    sctx.fillStyle = color || "#FFFFFF";
+    sctx.fillText(text, padX, padY);
+
+    if (badgeText) {
+      sctx.strokeText(badgeText, padX + baseTextW + 2, padY);
+      sctx.fillStyle = "#6AD4FF";
+      sctx.fillText(badgeText, padX + baseTextW + 2, padY);
+    }
+
+    if (mine) {
+      sctx.strokeStyle = "rgba(242, 93, 142, 0.92)";
+      sctx.lineWidth = 1.6;
+      sctx.beginPath();
+      sctx.roundRect(2, Math.max(1, padY - 3), spriteW - 4, fontSize + 6, 8);
+      sctx.stroke();
+    }
+  }
+
+  return {
+    sprite,
+    textWidth: contentW,
+    spriteW,
+    spriteH,
+    padX,
+    padY,
+  };
 }
 
 export function DanmakuCanvas({
@@ -102,6 +202,7 @@ export function DanmakuCanvas({
   onBlockBullet,
 }: DanmakuCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const sizeRef = useRef({ width: 0, height: 0, dpr: 1 });
   const [hoveredBullet, setHoveredBullet] = useState<{
     text: string;
     x: number;
@@ -113,6 +214,22 @@ export function DanmakuCanvas({
   const maskSegCacheRef = useRef<Map<number, DanmakuMaskFrame[]>>(new Map());
   const maskLoadingSegsRef = useRef<Set<number>>(new Set());
   const lastMaskSvgRef = useRef<string>("");
+
+  // Keep live render config in refs so opacity/speed/area sliders never restart the rAF loop!
+  const configRef = useRef({
+    enabled,
+    opacity,
+    fontSize,
+    speed,
+    areaRatio,
+  });
+  configRef.current = {
+    enabled,
+    opacity,
+    fontSize,
+    speed,
+    areaRatio,
+  };
 
   // Initialize official Bilibili `.webmask` segment index lazily when smartMask is enabled
   useEffect(() => {
@@ -140,7 +257,7 @@ export function DanmakuCanvas({
     };
   }, [enabled, smartMask, bvid, cid]);
 
-  // Sync official WebMask silhouette to CSS mask-image at ~8fps (zero React re-renders!)
+  // Sync official WebMask silhouette to CSS mask-image at ~8fps (zero React re-renders)
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -194,7 +311,6 @@ export function DanmakuCanvas({
 
       const frames = maskSegCacheRef.current.get(segIdx);
       if (!frames || frames.length === 0) return;
-      // Binary search latest mask frame <= nowMs
       let lo = 0;
       let hi = frames.length - 1;
       let chosen = frames[0];
@@ -224,6 +340,7 @@ export function DanmakuCanvas({
       window.clearInterval(timer);
     };
   }, [videoRef, enabled, smartMask, cid]);
+
   const stateRef = useRef({
     bullets: [] as ActiveBullet[],
     cursor: 0,
@@ -265,7 +382,7 @@ export function DanmakuCanvas({
     }
 
     const out: ProcessedDanmaku[] = [];
-    const recentByKey = new Map<string, number>(); // key -> index in `out`
+    const recentByKey = new Map<string, number>();
 
     for (const d of filtered) {
       const key = normalizeForMerge(d.text);
@@ -291,16 +408,25 @@ export function DanmakuCanvas({
     blockColor,
   ]);
 
+  const itemsRef = useRef<ProcessedDanmaku[]>(processedItems);
+  itemsRef.current = processedItems;
+
   // Immediately inject user's freshly sent bullet without resetting existing bullets
   useEffect(() => {
     if (!injected || !canvasRef.current) return;
-    const canvas = canvasRef.current;
-    const ctx = canvas.getContext("2d");
-    const rect = canvas.getBoundingClientRect();
-    if (!ctx || rect.width < 60) return;
-    ctx.font = `600 ${fontSize}px "SF Pro Display", "PingFang SC", "Microsoft YaHei UI", sans-serif`;
+    const ctx = canvasRef.current.getContext("2d");
+    const { width, height, dpr } = sizeRef.current;
+    if (!ctx || width < 60) return;
     const d = injected.item;
-    const tw = ctx.measureText(d.text).width;
+    const ras = rasterizeBulletSprite(
+      ctx,
+      d.text,
+      1,
+      d.color || "#FFFFFF",
+      configRef.current.fontSize,
+      dpr,
+      true,
+    );
     const isTop = d.mode === 5;
     const isBottom = d.mode === 4;
     stateRef.current.bullets.push({
@@ -309,26 +435,34 @@ export function DanmakuCanvas({
       color: d.color || "#FFFFFF",
       mode: d.mode,
       lane: 0,
-      x: isTop || isBottom ? Math.max(16, (rect.width - tw) / 2) : rect.width + 10,
-      y: isBottom ? rect.height - 110 : 62,
-      width: tw,
-      velocity: isTop || isBottom ? 0 : (112 + Math.min(tw, 360) * 0.14) * speed,
+      x: isTop || isBottom ? Math.max(16, (width - ras.textWidth) / 2) : width + 10,
+      y: isBottom ? height - 110 : 62,
+      width: ras.textWidth,
+      velocity:
+        isTop || isBottom
+          ? 0
+          : (116 + Math.min(ras.textWidth, 360) * 0.14) * configRef.current.speed,
       remaining: isTop || isBottom ? 4.2 : 20,
       mine: true,
+      sprite: ras.sprite,
+      spriteW: ras.spriteW,
+      spriteH: ras.spriteH,
+      padX: ras.padX,
+      padY: ras.padY,
     });
-  }, [injected, fontSize, speed]);
+  }, [injected]);
 
-  // Reposition cursor when source danmaku or filter settings change
+  // Reposition cursor when source danmaku, filter settings, or fontSize change
   useEffect(() => {
     stateRef.current.bullets = [];
     stateRef.current.cursor = 0;
-    stateRef.current.lastTime = -99; // trigger clean binary seek on next frame
-  }, [processedItems]);
+    stateRef.current.lastTime = -99;
+  }, [processedItems, fontSize]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const ctx = canvas.getContext("2d");
+    const ctx = canvas.getContext("2d", { alpha: true });
     if (!ctx) return;
 
     let rafId = 0;
@@ -342,6 +476,7 @@ export function DanmakuCanvas({
         canvas.width = w;
         canvas.height = h;
       }
+      sizeRef.current = { width: rect.width, height: rect.height, dpr };
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     };
 
@@ -354,13 +489,16 @@ export function DanmakuCanvas({
       const dt = Math.min(0.05, Math.max(0, (now - st.lastFrame) / 1000));
       st.lastFrame = now;
 
-      const rect = canvas.getBoundingClientRect();
-      const width = rect.width;
-      const height = rect.height;
-      ctx.clearRect(0, 0, width, height);
-
+      const { width, height, dpr } = sizeRef.current;
+      const cfg = configRef.current;
+      const list = itemsRef.current;
       const video = videoRef.current;
-      if (!enabled || !video || width < 60 || height < 60) {
+
+      if (!cfg.enabled || !video || width < 60 || height < 60) {
+        if (st.bullets.length > 0) {
+          st.bullets = [];
+        }
+        ctx.clearRect(0, 0, width, height);
         rafId = requestAnimationFrame(loop);
         return;
       }
@@ -372,55 +510,78 @@ export function DanmakuCanvas({
       if (Math.abs(t - st.lastTime) > 1.2) {
         st.bullets = [];
         let lo = 0;
-        let hi = processedItems.length;
+        let hi = list.length;
         while (lo < hi) {
           const mid = (lo + hi) >> 1;
-          if (processedItems[mid].time < t) lo = mid + 1;
+          if (list[mid].time < t) lo = mid + 1;
           else hi = mid;
         }
         st.cursor = lo;
       }
       st.lastTime = t;
 
-      const lineHeight = Math.round(fontSize * 1.44);
-      const topPadding = 54;
-      const clampedArea = Math.max(0.25, Math.min(1, areaRatio || 0.75));
+      const fs = cfg.fontSize;
+      const lineHeight = Math.round(fs * 1.44);
+      const topPadding = 52;
+      const clampedArea = Math.max(0.25, Math.min(1, cfg.areaRatio || 0.75));
       const usableHeight = Math.max(
         lineHeight * 2,
         height * clampedArea - topPadding,
       );
       const maxLanes = Math.max(2, Math.floor(usableHeight / lineHeight));
 
-      ctx.font = `600 ${fontSize}px "SF Pro Display", "PingFang SC", "Microsoft YaHei UI", sans-serif`;
-      ctx.textBaseline = "top";
+      // Spawn new bullets when playing (O(1) lane tail lookup via small per-frame table)
+      if (playing && st.cursor < list.length && st.bullets.length < MAX_ACTIVE_BULLETS) {
+        const scrollLaneTail: (ActiveBullet | undefined)[] = new Array(maxLanes);
+        const topOccupied = new Uint8Array(4);
+        const botOccupied = new Uint8Array(4);
 
-      if (playing) {
+        for (let i = 0; i < st.bullets.length; i++) {
+          const b = st.bullets[i];
+          if (b.mode === 5) {
+            if (b.lane < 4) topOccupied[b.lane] = 1;
+          } else if (b.mode === 4) {
+            if (b.lane < 4) botOccupied[b.lane] = 1;
+          } else if (b.lane < maxLanes) {
+            const cur = scrollLaneTail[b.lane];
+            if (!cur || b.x + b.width > cur.x + cur.width) {
+              scrollLaneTail[b.lane] = b;
+            }
+          }
+        }
+
         let emitted = 0;
         while (
-          st.cursor < processedItems.length &&
-          processedItems[st.cursor].time <= t &&
-          emitted < 10
+          st.cursor < list.length &&
+          list[st.cursor].time <= t &&
+          emitted < 8 &&
+          st.bullets.length < MAX_ACTIVE_BULLETS
         ) {
-          const d = processedItems[st.cursor++];
+          const d = list[st.cursor++];
           if (t - d.time > 1.0) continue;
-          const badgeExtra = d.count > 1 ? ctx.measureText(` ×${d.count}`).width + 18 : 0;
-          const tw = ctx.measureText(d.text).width + badgeExtra;
           const isTop = d.mode === 5;
           const isBottom = d.mode === 4;
 
           if (isTop || isBottom) {
             const maxStaticLanes = Math.min(4, maxLanes);
+            const occ = isTop ? topOccupied : botOccupied;
             let chosenLane = -1;
             for (let lane = 0; lane < maxStaticLanes; lane++) {
-              const taken = st.bullets.some(
-                (b) => b.mode === d.mode && b.lane === lane,
-              );
-              if (!taken) {
+              if (!occ[lane]) {
                 chosenLane = lane;
                 break;
               }
             }
             if (chosenLane !== -1) {
+              occ[chosenLane] = 1;
+              const ras = rasterizeBulletSprite(
+                ctx,
+                d.text,
+                d.count,
+                d.color || "#FFFFFF",
+                fs,
+                dpr,
+              );
               const y = isTop
                 ? topPadding + chosenLane * lineHeight
                 : height - 96 - chosenLane * lineHeight;
@@ -430,37 +591,53 @@ export function DanmakuCanvas({
                 color: d.color || "#FFFFFF",
                 mode: d.mode,
                 lane: chosenLane,
-                x: Math.max(16, (width - tw) / 2),
+                x: Math.max(16, (width - ras.textWidth) / 2),
                 y,
-                width: tw,
+                width: ras.textWidth,
                 velocity: 0,
                 remaining: 3.8,
+                sprite: ras.sprite,
+                spriteW: ras.spriteW,
+                spriteH: ras.spriteH,
+                padX: ras.padX,
+                padY: ras.padY,
               });
+              emitted++;
             }
           } else {
-            const newVel = (108 + Math.min(tw, 360) * 0.14) * speed;
+            // Fast width estimate before rasterizing so skipped lanes cost zero canvas allocations
+            const estW = d.text.length * fs * 0.92 + (d.count > 1 ? 42 : 0);
             const spawnX = width + 14;
+            const estVel = (112 + Math.min(estW, 360) * 0.14) * cfg.speed;
+
             let chosenLane = -1;
             for (let lane = 0; lane < maxLanes; lane++) {
-              const occupied = st.bullets.some((b) => {
-                if (b.mode === 4 || b.mode === 5 || b.lane !== lane) return false;
-                // 1. Existing bullet hasn't cleared right edge with breathing room
-                if (b.x + b.width + 38 > spawnX) return true;
-                // 2. Zero mid-screen catch-up check: ensure new faster bullet won't overtake b before b exits left
-                if (newVel > b.velocity) {
-                  const timeToExit = Math.max(0, (b.x + b.width) / b.velocity);
-                  const newLeftAtExit = spawnX - newVel * timeToExit;
-                  if (newLeftAtExit < 36) return true;
-                }
-                return false;
-              });
-              if (!occupied) {
+              const tail = scrollLaneTail[lane];
+              if (!tail) {
                 chosenLane = lane;
                 break;
               }
+              if (tail.x + tail.width + 38 > spawnX) continue;
+              if (estVel > tail.velocity && tail.velocity > 0) {
+                const timeToExit = Math.max(0, (tail.x + tail.width) / tail.velocity);
+                const newLeftAtExit = spawnX - estVel * timeToExit;
+                if (newLeftAtExit < 36) continue;
+              }
+              chosenLane = lane;
+              break;
             }
+
             if (chosenLane !== -1) {
-              st.bullets.push({
+              const ras = rasterizeBulletSprite(
+                ctx,
+                d.text,
+                d.count,
+                d.color || "#FFFFFF",
+                fs,
+                dpr,
+              );
+              const newVel = (112 + Math.min(ras.textWidth, 360) * 0.14) * cfg.speed;
+              const bullet: ActiveBullet = {
                 text: d.text,
                 count: d.count,
                 color: d.color || "#FFFFFF",
@@ -468,99 +645,73 @@ export function DanmakuCanvas({
                 lane: chosenLane,
                 x: spawnX,
                 y: topPadding + chosenLane * lineHeight,
-                width: tw,
+                width: ras.textWidth,
                 velocity: newVel,
                 remaining: 25,
-              });
+                sprite: ras.sprite,
+                spriteW: ras.spriteW,
+                spriteH: ras.spriteH,
+                padX: ras.padX,
+                padY: ras.padY,
+              };
+              st.bullets.push(bullet);
+              scrollLaneTail[chosenLane] = bullet;
+              emitted++;
             }
           }
-          emitted++;
         }
       }
 
-      ctx.save();
-      ctx.globalAlpha = opacity;
-      ctx.lineJoin = "round";
-      ctx.lineWidth = 2.6;
-      ctx.strokeStyle = "rgba(0, 0, 0, 0.72)";
-      ctx.shadowColor = "rgba(0, 0, 0, 0.75)";
-      ctx.shadowBlur = 3;
-      ctx.shadowOffsetX = 0;
-      ctx.shadowOffsetY = 1;
+      // Ultra-fast GPU drawImage pass (zero strokeText / shadowBlur / measureText per frame!)
+      ctx.clearRect(0, 0, width, height);
+      if (st.bullets.length > 0) {
+        ctx.globalAlpha = cfg.opacity;
+        const frozenText = hoveredTextRef.current;
+        const speedFactor = dt * rate;
+        let writeIdx = 0;
 
-      const nextBullets: ActiveBullet[] = [];
-      for (const b of st.bullets) {
-        const isFrozen = hoveredTextRef.current === b.text;
-        if (playing && !isFrozen) {
-          if (b.mode === 4 || b.mode === 5) {
-            b.remaining -= dt;
-          } else {
-            b.x -= b.velocity * dt * rate;
+        for (let i = 0; i < st.bullets.length; i++) {
+          const b = st.bullets[i];
+          const isFrozen = frozenText !== null && frozenText === b.text;
+          if (playing && !isFrozen) {
+            if (b.mode === 4 || b.mode === 5) {
+              b.remaining -= dt;
+            } else {
+              b.x -= b.velocity * speedFactor;
+            }
           }
-        }
-        const alive =
-          b.mode === 4 || b.mode === 5
-            ? b.remaining > 0
-            : b.x + b.width > -32;
-        if (!alive) continue;
+          const alive =
+            b.mode === 4 || b.mode === 5
+              ? b.remaining > 0
+              : b.x + b.width > -36;
+          if (!alive) continue;
 
-        if (isFrozen) {
-          ctx.save();
-          ctx.shadowBlur = 0;
-          ctx.fillStyle = "rgba(0, 174, 236, 0.28)";
-          ctx.strokeStyle = "rgba(124, 219, 255, 0.85)";
-          ctx.lineWidth = 1.25;
-          ctx.beginPath();
-          ctx.roundRect(b.x - 8, b.y - 4, b.width + 16, fontSize + 8, 999);
-          ctx.fill();
-          ctx.stroke();
-          ctx.restore();
-        }
+          st.bullets[writeIdx++] = b;
 
-        if (b.count > 1) {
-          // Draw crisp translucent pill bubble for merged high-energy bullets
-          const pillH = fontSize + 8;
-          const pillY = b.y - 4;
-          const pillX = b.x - 10;
-          const pillW = b.width + 16;
-          const r = pillH / 2;
-          ctx.save();
-          ctx.shadowBlur = 0;
-          ctx.fillStyle = "rgba(18, 20, 28, 0.56)";
-          ctx.beginPath();
-          ctx.roundRect(pillX, pillY, pillW, pillH, r);
-          ctx.fill();
-          ctx.strokeStyle = "rgba(255, 255, 255, 0.24)";
-          ctx.lineWidth = 1;
-          ctx.stroke();
-          ctx.restore();
+          if (isFrozen) {
+            ctx.save();
+            ctx.fillStyle = "rgba(0, 174, 236, 0.30)";
+            ctx.strokeStyle = "rgba(124, 219, 255, 0.88)";
+            ctx.lineWidth = 1.25;
+            ctx.beginPath();
+            ctx.roundRect(b.x - 8, b.y - 4, b.width + 16, fs + 8, 999);
+            ctx.fill();
+            ctx.stroke();
+            ctx.restore();
+          }
 
-          ctx.strokeText(b.text, b.x, b.y);
-          ctx.fillStyle = b.color;
-          ctx.fillText(b.text, b.x, b.y);
-          const textW = ctx.measureText(b.text).width;
-          ctx.fillStyle = "#6AD4FF";
-          ctx.fillText(` ×${b.count}`, b.x + textW + 4, b.y);
-        } else {
-          ctx.strokeText(b.text, b.x, b.y);
-          ctx.fillStyle = b.color;
-          ctx.fillText(b.text, b.x, b.y);
+          // Sub-pixel free blitting for razor-sharp text at 165Hz+
+          ctx.drawImage(
+            b.sprite,
+            Math.round(b.x - b.padX),
+            Math.round(b.y - b.padY),
+            b.spriteW,
+            b.spriteH,
+          );
         }
-
-        if (b.mine) {
-          ctx.save();
-          ctx.shadowBlur = 0;
-          ctx.strokeStyle = "rgba(242, 93, 142, 0.9)";
-          ctx.lineWidth = 1.5;
-          ctx.beginPath();
-          ctx.roundRect(b.x - 7, b.y - 3, b.width + 14, fontSize + 6, 8);
-          ctx.stroke();
-          ctx.restore();
-        }
-        nextBullets.push(b);
+        st.bullets.length = writeIdx;
+        ctx.globalAlpha = 1;
       }
-      st.bullets = nextBullets;
-      ctx.restore();
 
       rafId = requestAnimationFrame(loop);
     };
@@ -570,9 +721,9 @@ export function DanmakuCanvas({
       cancelAnimationFrame(rafId);
       ro.disconnect();
     };
-  }, [videoRef, processedItems, enabled, opacity, fontSize, speed]);
+  }, [videoRef]);
 
-  // Track mouse hover over active bullets without blocking clicks on the underlying video!
+  // Track mouse hover over active bullets without blocking clicks on the underlying video
   useEffect(() => {
     const canvas = canvasRef.current;
     const parent = canvas?.parentElement;
@@ -581,8 +732,12 @@ export function DanmakuCanvas({
       hoveredTextRef.current = null;
       return;
     }
+    let lastHitCheck = 0;
     const onMove = (e: MouseEvent) => {
       if (hoverMenuLockRef.current) return;
+      const now = performance.now();
+      if (now - lastHitCheck < 45) return;
+      lastHitCheck = now;
       const rect = canvas.getBoundingClientRect();
       const mx = e.clientX - rect.left;
       const my = e.clientY - rect.top;

@@ -87,6 +87,7 @@ import {
   type SeriesSkipRule,
   type SponsorSegment,
   type SubtitleCue,
+  type SubtitleTrack,
   type TranslatedCue,
   type UserPreferences,
   type VideoBookmark,
@@ -107,6 +108,7 @@ import {
 } from "../lib/exportUtils";
 import { formatCount, formatDuration, formatRelativeTime } from "../lib/format";
 import { DanmakuCanvas } from "./DanmakuCanvas";
+import { ImageLightbox } from "./ImageLightbox";
 import { FavFolderModal } from "./Modals";
 import {
   ClipGifStudioBar,
@@ -225,7 +227,7 @@ function renderCommentWithEmotes(
 }
 
 type InspectorTab = "episodes" | "related" | "danmaku" | "transcript" | "notes";
-type ActivePopover = "danmaku" | "speed" | "quality" | "studio" | null;
+type ActivePopover = "danmaku" | "subtitle" | "speed" | "quality" | "studio" | null;
 type AspectMode = "contain" | "cover" | "4:3";
 
 const SPEEDS = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0];
@@ -307,6 +309,10 @@ export function CinemaPlayer({
   const [videoshot, setVideoshot] = useState<VideoshotData | null>(null);
   const [sponsors, setSponsors] = useState<SponsorSegment[]>([]);
   const [subtitles, setSubtitles] = useState<SubtitleCue[]>([]);
+  const [subtitleTracks, setSubtitleTracks] = useState<SubtitleTrack[]>([]);
+  const [activeSubtitleTrackId, setActiveSubtitleTrackId] = useState<string>("");
+  const [loadingSubTrack, setLoadingSubTrack] = useState(false);
+  const [actionMenu, setActionMenu] = useState<"playback" | "tools" | null>(null);
   const [transcriptQuery, setTranscriptQuery] = useState("");
   const [aiChapters, setAiChapters] = useState<AiChapter[]>([]);
   const [aiLoading, setAiLoading] = useState(false);
@@ -340,7 +346,6 @@ export function CinemaPlayer({
   const [rotateDeg, setRotateDeg] = useState(0);
   const [showStats, setShowStats] = useState(false);
   const [collageFrames, setCollageFrames] = useState<CollageFrame[]>([]);
-  const [exportMenuOpen, setExportMenuOpen] = useState(false);
   // v1.2.0 Flagship states: Auto CDN Failover, Historical Danmaku, Bilingual Subtitles, Batch Cache
   const [cdnOffset, setCdnOffset] = useState(0);
   const [dmHistoryDate, setDmHistoryDate] = useState<string | null>(null);
@@ -375,8 +380,46 @@ export function CinemaPlayer({
   const [duration, setDuration] = useState(
     currentBgEp?.duration || video.duration || 0,
   );
-  const [volume, setVolume] = useState(0.85);
-  const [muted, setMuted] = useState(false);
+  const [volume, setVolume] = useState(() =>
+    typeof prefs.player_volume === "number"
+      ? Math.max(0, Math.min(1, prefs.player_volume))
+      : 0.85,
+  );
+  const [muted, setMuted] = useState(() => Boolean(prefs.player_muted));
+  const userTouchedVolRef = useRef(false);
+  const volPersistTimerRef = useRef<number | null>(null);
+  const persistVolumeState = useCallback(
+    (nextVol: number, nextMuted: boolean) => {
+      userTouchedVolRef.current = true;
+      if (volPersistTimerRef.current) {
+        window.clearTimeout(volPersistTimerRef.current);
+      }
+      volPersistTimerRef.current = window.setTimeout(() => {
+        onUpdatePrefs({
+          player_volume: +Math.max(0, Math.min(1, nextVol)).toFixed(2),
+          player_muted: nextMuted,
+        });
+      }, 180);
+    },
+    [onUpdatePrefs],
+  );
+  useEffect(() => {
+    // Sync persisted volume if getPrefs() resolves asynchronously on cold start
+    if (userTouchedVolRef.current) return;
+    if (typeof prefs.player_volume === "number") {
+      setVolume(Math.max(0, Math.min(1, prefs.player_volume)));
+    }
+    if (typeof prefs.player_muted === "boolean") {
+      setMuted(prefs.player_muted);
+    }
+  }, [prefs.player_volume, prefs.player_muted]);
+  useEffect(() => {
+    return () => {
+      if (volPersistTimerRef.current) {
+        window.clearTimeout(volPersistTimerRef.current);
+      }
+    };
+  }, []);
   const [speed, setSpeed] = useState(prefs.default_speed || 1.0);
   const [singleLoop, setSingleLoop] = useState(false);
   const [aspectMode, setAspectMode] = useState<AspectMode>("contain");
@@ -413,8 +456,46 @@ export function CinemaPlayer({
   const [coined, setCoined] = useState(false);
   const [favorited, setFavorited] = useState(false);
   const [followed, setFollowed] = useState(false);
+  const [specialCare, setSpecialCare] = useState(false);
   const [tripleCharge, setTripleCharge] = useState(0);
   const tripleTimerRef = useRef<number | null>(null);
+  const actionBarRef = useRef<HTMLDivElement | null>(null);
+
+  // Close action dropdowns when clicking anywhere outside the action bar
+  useEffect(() => {
+    if (!actionMenu && !coinMenuOpen && !skipPopoverOpen) return;
+    const onDocDown = (e: MouseEvent) => {
+      if (
+        actionBarRef.current &&
+        !actionBarRef.current.contains(e.target as Node)
+      ) {
+        setActionMenu(null);
+        setCoinMenuOpen(false);
+        setSkipPopoverOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onDocDown);
+    return () => document.removeEventListener("mousedown", onDocDown);
+  }, [actionMenu, coinMenuOpen, skipPopoverOpen]);
+
+  // Sync Special Care Bell status for current UP owner
+  useEffect(() => {
+    const mid = detail?.owner_mid || 0;
+    if (!mid) {
+      setSpecialCare(false);
+      return;
+    }
+    let alive = true;
+    api
+      .getSpecialCareUps()
+      .then((list) => {
+        if (alive) setSpecialCare(list.some((u) => u.mid === mid));
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [detail?.owner_mid]);
 
   const isImmersive = !minimized && (isFullscreen || theaterFull || isPip);
   const activeAid = currentBgEp?.aid || detail?.aid || video.aid;
@@ -900,6 +981,10 @@ export function CinemaPlayer({
               ? epRes.time
               : saved;
         setDetail(d);
+        setFollowed(Boolean(d.following));
+        setLiked(Boolean(d.liked));
+        setCoined(Boolean(d.coined));
+        setFavorited(Boolean(d.favorited));
         setActiveCid(targetCid);
         setDuration(d.duration);
         loadComments(d.aid, 1, commentMode, false);
@@ -1003,9 +1088,16 @@ export function CinemaPlayer({
           .then((list) => alive && setDanmaku(list))
           .catch(() => {});
         if (activeBvid) {
+          setSubtitleTracks([]);
+          setActiveSubtitleTrackId("");
           api
-            .getSubtitles(activeBvid, activeCid)
-            .then((cues) => alive && setSubtitles(cues))
+            .getSubtitleBundle(activeBvid, activeCid)
+            .then((bundle) => {
+              if (!alive) return;
+              setSubtitleTracks(bundle.tracks || []);
+              setActiveSubtitleTrackId(bundle.active_id || "");
+              setSubtitles(bundle.cues || []);
+            })
             .catch(() => {});
           api
             .getVideoshot(activeBvid, activeCid)
@@ -1296,6 +1388,24 @@ export function CinemaPlayer({
     el.playbackRate = tempBoost ? 3.0 : speed;
     el.loop = singleLoop;
   }, [volume, muted, speed, tempBoost, singleLoop]);
+
+  // Always disable native HTML5 <video> textTracks so BiliKino's own toggleable subtitle layer has 100% control
+  useEffect(() => {
+    const el = videoRef.current;
+    if (!el) return;
+    const disableNativeTracks = () => {
+      try {
+        for (let i = 0; i < el.textTracks.length; i++) {
+          el.textTracks[i].mode = "disabled";
+        }
+      } catch {
+        // ignore
+      }
+    };
+    disableNativeTracks();
+    el.addEventListener("loadedmetadata", disableNativeTracks);
+    return () => el.removeEventListener("loadedmetadata", disableNativeTracks);
+  }, [playInfo?.mpd_url, playInfo?.mp4_url, prefs.subtitle_on_video]);
 
   // Per-Series OP/ED Skip Rule Loader + Shortcut `N` for quick note capture
   const activeTitle =
@@ -1738,6 +1848,7 @@ export function CinemaPlayer({
         setMuted(false);
         setVolume((v) => {
           const nv = Math.min(1, +(v + 0.08).toFixed(2));
+          persistVolumeState(nv, false);
           flashOsd(`音量 ${Math.round(nv * 100)}%`);
           return nv;
         });
@@ -1745,6 +1856,7 @@ export function CinemaPlayer({
         e.preventDefault();
         setVolume((v) => {
           const nv = Math.max(0, +(v - 0.08).toFixed(2));
+          persistVolumeState(nv, muted);
           flashOsd(`音量 ${Math.round(nv * 100)}%`);
           return nv;
         });
@@ -1799,7 +1911,12 @@ export function CinemaPlayer({
         });
       } else if (e.key.toLowerCase() === "m") {
         e.preventDefault();
-        setMuted((m) => !m);
+        setMuted((m) => {
+          const next = !m;
+          persistVolumeState(volume, next);
+          flashOsd(next ? "已静音" : `取消静音 (${Math.round(volume * 100)}%)`);
+          return next;
+        });
       } else if (e.key.toLowerCase() === "i") {
         e.preventDefault();
         setShowStats((s) => !s);
@@ -1809,6 +1926,7 @@ export function CinemaPlayer({
       } else if (e.key === "Escape") {
         if (lightsOff) setLightsOff(false);
         else if (favOpen) setFavOpen(false);
+        else if (actionMenu) setActionMenu(null);
         else if (isFullscreen) toggleFullscreen();
         else if (theaterFull) setTheaterFull(false);
         else if (popover) setPopover(null);
@@ -2002,6 +2120,16 @@ export function CinemaPlayer({
         if (tripleTimerRef.current) window.clearInterval(tripleTimerRef.current);
         try {
           await api.actionTriple(activeBvid);
+          setDetail((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  likes: prev.likes + (liked ? 0 : 1),
+                  coins: prev.coins + (coined ? 0 : 2),
+                  favorites: prev.favorites + (favorited ? 0 : 1),
+                }
+              : prev,
+          );
           setLiked(true);
           setCoined(true);
           setFavorited(true);
@@ -2021,9 +2149,15 @@ export function CinemaPlayer({
     if (tripleCharge < 100) {
       setTripleCharge(0);
       try {
-        await api.actionLike(activeBvid, !liked);
-        setLiked(!liked);
-        toast.success(!liked ? "已点赞" : "已取消点赞");
+        const nextLiked = !liked;
+        await api.actionLike(activeBvid, nextLiked);
+        setLiked(nextLiked);
+        setDetail((prev) =>
+          prev
+            ? { ...prev, likes: Math.max(0, prev.likes + (nextLiked ? 1 : -1)) }
+            : prev,
+        );
+        toast.success(nextLiked ? "已点赞" : "已取消点赞");
       } catch (err) {
         const msg = String(err);
         toast.error(msg);
@@ -2042,6 +2176,9 @@ export function CinemaPlayer({
     try {
       await api.actionCoin(activeBvid, multiply);
       setCoined(true);
+      setDetail((prev) =>
+        prev ? { ...prev, coins: prev.coins + multiply } : prev,
+      );
       toast.success(`投币 ×${multiply} 成功`);
     } catch (err) {
       const msg = String(err);
@@ -2444,7 +2581,9 @@ export function CinemaPlayer({
           animate={{ opacity: 1, scale: 1, y: 0 }}
           exit={{ opacity: 0, scale: 0.96, y: 4 }}
           transition={{ duration: 0.15 }}
-          className="lg-cinema-drawer origin-bottom-right absolute right-20 bottom-[calc(100%+10px)] w-76 rounded-[18px] p-4 space-y-3 text-[12px] z-50"
+          className={`lg-cinema-drawer origin-bottom-right absolute right-12 bottom-[calc(100%+10px)] w-[308px] overflow-y-auto kino-scroll rounded-[18px] p-3.5 space-y-2.5 text-[12px] z-50 ${
+            isImmersive ? "max-h-[min(470px,70vh)]" : "max-h-[min(335px,54vh)]"
+          }`}
         >
           <div className="flex items-center justify-between font-medium">
             <span>弹幕设置 ({danmaku.length})</span>
@@ -2721,6 +2860,203 @@ export function CinemaPlayer({
               }}
             />
           )}
+        </motion.div>
+      )}
+
+      {popover === "subtitle" && (
+        <motion.div
+          initial={{ opacity: 0, scale: 0.95, y: 5 }}
+          animate={{ opacity: 1, scale: 1, y: 0 }}
+          exit={{ opacity: 0, scale: 0.96, y: 4 }}
+          transition={{ duration: 0.14 }}
+          className={`lg-cinema-drawer origin-bottom-right absolute right-14 bottom-[calc(100%+10px)] w-[292px] overflow-y-auto kino-scroll rounded-[18px] p-3.5 space-y-3 text-[12px] z-50 ${
+            isImmersive ? "max-h-[min(440px,68vh)]" : "max-h-[min(330px,54vh)]"
+          }`}
+        >
+          <div className="flex items-center justify-between font-medium">
+            <span className="flex items-center gap-1.5">
+              <Subtitles size={14} style={{ color: "#7cdbff" }} />
+              <span>字幕控制（自动记忆开关）</span>
+            </span>
+            <button
+              onClick={() => {
+                const next = !prefs.subtitle_on_video;
+                onUpdatePrefs({
+                  subtitle_on_video: next,
+                  ...(next ? {} : { bilingual_subtitle: false }),
+                });
+                flashOsd(next ? "字幕已开启" : "字幕已关闭");
+              }}
+              className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold pressable"
+              style={{
+                background: prefs.subtitle_on_video
+                  ? "var(--brand)"
+                  : "rgba(255,255,255,0.16)",
+              }}
+            >
+              {prefs.subtitle_on_video ? "已开启" : "已关闭"}
+            </button>
+          </div>
+
+          {/* Subtitle Track Selector (Includes explicit OFF option + all Bilibili CC/AI tracks) */}
+          <div className="space-y-1">
+            <button
+              onClick={() => {
+                onUpdatePrefs({
+                  subtitle_on_video: false,
+                  bilingual_subtitle: false,
+                });
+                flashOsd("已关闭 B站字幕（下次将保持关闭）");
+              }}
+              className="w-full h-8 px-2.5 rounded-lg flex items-center justify-between text-left hover:bg-white/10 pressable"
+              style={{
+                background: !prefs.subtitle_on_video
+                  ? "rgba(251, 114, 153, 0.22)"
+                  : "rgba(255,255,255,0.06)",
+                color: !prefs.subtitle_on_video ? "#ffb4ca" : "rgba(255,255,255,0.85)",
+              }}
+            >
+              <span>关闭字幕</span>
+              {!prefs.subtitle_on_video && <Check size={13} />}
+            </button>
+
+            {subtitleTracks.length > 0 ? (
+              subtitleTracks.map((tr) => {
+                const active =
+                  prefs.subtitle_on_video && activeSubtitleTrackId === tr.id;
+                return (
+                  <button
+                    key={tr.id}
+                    disabled={loadingSubTrack}
+                    onClick={async () => {
+                      setLoadingSubTrack(true);
+                      try {
+                        const cues = await api.fetchSubtitleTrack(tr.url);
+                        setSubtitles(cues);
+                        setActiveSubtitleTrackId(tr.id);
+                        setTranslatedSubs([]);
+                        onUpdatePrefs({ subtitle_on_video: true });
+                        flashOsd(`字幕：${tr.lan_doc}`);
+                      } catch {
+                        toast.error("加载该字幕轨失败");
+                      } finally {
+                        setLoadingSubTrack(false);
+                      }
+                    }}
+                    className="w-full h-8 px-2.5 rounded-lg flex items-center justify-between text-left hover:bg-white/10 pressable"
+                    style={{
+                      background: active
+                        ? "rgba(0, 174, 236, 0.28)"
+                        : "rgba(255,255,255,0.06)",
+                      color: active ? "#7cdbff" : "rgba(255,255,255,0.88)",
+                    }}
+                  >
+                    <span className="truncate flex items-center gap-1.5">
+                      <span>{tr.lan_doc}</span>
+                      {tr.is_ai && (
+                        <span className="px-1 py-0.2 rounded bg-white/12 text-[9.5px] text-white/75">
+                          AI
+                        </span>
+                      )}
+                    </span>
+                    {active && <Check size={13} />}
+                  </button>
+                );
+              })
+            ) : subtitles.length > 0 ? (
+              <button
+                onClick={() => {
+                  onUpdatePrefs({ subtitle_on_video: true });
+                  flashOsd("已开启当前外挂/离线字幕");
+                }}
+                className="w-full h-8 px-2.5 rounded-lg flex items-center justify-between text-left hover:bg-white/10 pressable"
+                style={{
+                  background: prefs.subtitle_on_video
+                    ? "rgba(0, 174, 236, 0.28)"
+                    : "rgba(255,255,255,0.06)",
+                  color: prefs.subtitle_on_video ? "#7cdbff" : "rgba(255,255,255,0.88)",
+                }}
+              >
+                <span>外挂 / 已载入字幕 ({subtitles.length} 条)</span>
+                {prefs.subtitle_on_video && <Check size={13} />}
+              </button>
+            ) : (
+              <div className="px-2 py-1.5 text-[11px] text-white/55">
+                该视频暂无 B站 CC / AI 软字幕（支持拖入 .srt / .vtt / .ass 外挂字幕；画面自带硬字幕属于视频画面无法关闭）
+              </div>
+            )}
+          </div>
+
+          {/* Bilingual translation toggle */}
+          {subtitles.length > 0 && (
+            <button
+              onClick={() => {
+                const next = !prefs.bilingual_subtitle;
+                onUpdatePrefs({
+                  bilingual_subtitle: next,
+                  subtitle_on_video: next ? true : prefs.subtitle_on_video,
+                });
+                flashOsd(next ? "双语实时字幕已开启" : "已关闭双语翻译");
+              }}
+              className="w-full h-8 px-2.5 rounded-xl flex items-center justify-between text-[11.5px] pressable"
+              style={{
+                background: prefs.bilingual_subtitle
+                  ? "rgba(0, 174, 236, 0.26)"
+                  : "rgba(255,255,255,0.08)",
+                color: prefs.bilingual_subtitle ? "#7cdbff" : "rgba(255,255,255,0.8)",
+              }}
+            >
+              <span className="flex items-center gap-1.5">
+                {translatingSubs ? (
+                  <Loader2 size={12.5} className="animate-spin" />
+                ) : (
+                  <Languages size={12.5} />
+                )}
+                <span>双语实时对照翻译</span>
+              </span>
+              <span>{prefs.bilingual_subtitle ? "开" : "关"}</span>
+            </button>
+          )}
+
+          {/* Subtitle Style Sliders */}
+          <div className="space-y-2 pt-2 border-t border-white/12">
+            <label className="block space-y-1">
+              <div className="flex justify-between text-white/75 tabular text-[11px]">
+                <span>字幕字号</span>
+                <span>{prefs.subtitle_font_size || 18}px</span>
+              </div>
+              <input
+                type="range"
+                min={14}
+                max={28}
+                step={1}
+                value={prefs.subtitle_font_size || 18}
+                onChange={(e) =>
+                  onUpdatePrefs({ subtitle_font_size: Number(e.target.value) })
+                }
+                className="kino-slider w-full"
+              />
+            </label>
+            <label className="block space-y-1">
+              <div className="flex justify-between text-white/75 tabular text-[11px]">
+                <span>底部位置</span>
+                <span>{prefs.subtitle_bottom_offset || 72}px</span>
+              </div>
+              <input
+                type="range"
+                min={20}
+                max={160}
+                step={4}
+                value={prefs.subtitle_bottom_offset || 72}
+                onChange={(e) =>
+                  onUpdatePrefs({
+                    subtitle_bottom_offset: Number(e.target.value),
+                  })
+                }
+                className="kino-slider w-full"
+              />
+            </label>
+          </div>
         </motion.div>
       )}
 
@@ -3448,26 +3784,46 @@ export function CinemaPlayer({
       {activeSubtitleCue && (
         <div
           className="pointer-events-none absolute inset-x-8 z-20 flex justify-center transition-[bottom] duration-200"
-          style={{ bottom: isImmersive ? (hudVisible ? "112px" : "34px") : "24px" }}
+          style={{
+            bottom: `${
+              isImmersive
+                ? Math.max(
+                    prefs.subtitle_bottom_offset || 72,
+                    hudVisible ? 116 : 36,
+                  )
+                : Math.min(prefs.subtitle_bottom_offset || 72, 120)
+            }px`,
+          }}
         >
           <div
             className="px-4 py-1.5 rounded-[14px] text-center text-white leading-snug max-w-[86%] shadow-lg backdrop-blur-md space-y-0.5"
             style={{
-              background: "rgba(10, 12, 18, 0.68)",
+              background: "rgba(10, 12, 18, 0.72)",
               border: "1px solid rgba(255, 255, 255, 0.14)",
               textShadow: "0 1px 4px rgba(0,0,0,0.85)",
             }}
           >
             <div
               className="font-semibold"
-              style={{ fontSize: isImmersive ? "20px" : "15px" }}
+              style={{
+                fontSize: `${
+                  isImmersive
+                    ? (prefs.subtitle_font_size || 18) + 2
+                    : Math.max(13, (prefs.subtitle_font_size || 18) - 2)
+                }px`,
+              }}
             >
               {activeSubtitleCue.primary}
             </div>
             {activeSubtitleCue.secondary && (
               <div
                 className="text-white/78 font-normal"
-                style={{ fontSize: isImmersive ? "14.5px" : "12px" }}
+                style={{
+                  fontSize: `${Math.max(
+                    11,
+                    (prefs.subtitle_font_size || 18) - (isImmersive ? 3 : 5),
+                  )}px`,
+                }}
               >
                 {activeSubtitleCue.secondary}
               </div>
@@ -3608,7 +3964,11 @@ export function CinemaPlayer({
                 <div className="relative z-10 flex items-center justify-between gap-3">
                 <div className="flex items-center gap-2">
                   <button
-                    onClick={() => setMuted((m) => !m)}
+                    onClick={() => {
+                      const next = !muted;
+                      setMuted(next);
+                      persistVolumeState(volume, next);
+                    }}
                     className="w-7 h-7 rounded-full flex items-center justify-center hover:bg-white/12"
                   >
                     {muted || volume === 0 ? (
@@ -3624,8 +3984,10 @@ export function CinemaPlayer({
                     step={0.02}
                     value={muted ? 0 : volume}
                     onChange={(e) => {
+                      const nv = Number(e.target.value);
                       setMuted(false);
-                      setVolume(Number(e.target.value));
+                      setVolume(nv);
+                      persistVolumeState(nv, false);
                     }}
                     className="kino-slider w-20"
                   />
@@ -3674,9 +4036,25 @@ export function CinemaPlayer({
                     onClick={() =>
                       setPopover((p) => (p === "danmaku" ? null : "danmaku"))
                     }
+                    title="弹幕设置"
                     className="w-8 h-8 rounded-full flex items-center justify-center hover:bg-white/14"
                   >
                     <MessageSquareText size={15} />
+                  </button>
+                  <button
+                    onClick={() =>
+                      setPopover((p) => (p === "subtitle" ? null : "subtitle"))
+                    }
+                    title="字幕开关与语言切换"
+                    className="h-7 px-2 rounded-full flex items-center gap-1 text-[11px] font-medium hover:bg-white/14"
+                    style={{
+                      color: prefs.subtitle_on_video
+                        ? "#7cdbff"
+                        : "rgba(255,255,255,0.72)",
+                    }}
+                  >
+                    <Subtitles size={14} />
+                    <span>{prefs.subtitle_on_video ? "字幕开" : "字幕"}</span>
                   </button>
                   <button
                     onClick={() =>
@@ -3760,7 +4138,11 @@ export function CinemaPlayer({
                   <SkipForward size={14.5} />
                 </button>
                 <button
-                  onClick={() => setMuted((m) => !m)}
+                  onClick={() => {
+                    const next = !muted;
+                    setMuted(next);
+                    persistVolumeState(volume, next);
+                  }}
                   title="静音 (M)"
                   className="w-8 h-8 rounded-full flex items-center justify-center hover:bg-white/15 pressable"
                 >
@@ -3779,7 +4161,9 @@ export function CinemaPlayer({
                   onChange={(e) => {
                     const v = Number(e.target.value);
                     setVolume(v);
+                    const nextMuted = v <= 0;
                     if (v > 0) setMuted(false);
+                    persistVolumeState(v, nextMuted);
                   }}
                   className="kino-slider w-16 hidden sm:block"
                 />
@@ -3797,43 +4181,19 @@ export function CinemaPlayer({
                   </button>
                 )}
                 <button
-                  onClick={() => {
-                    const next = !prefs.subtitle_on_video;
-                    onUpdatePrefs({ subtitle_on_video: next });
-                    flashOsd(next ? "已开启画面字幕" : "已关闭画面字幕");
-                  }}
-                  title="画面内 CC / AI 字幕"
-                  className="w-7.5 h-7.5 rounded-full flex items-center justify-center hover:bg-white/15 pressable"
+                  onClick={() =>
+                    setPopover((p) => (p === "subtitle" ? null : "subtitle"))
+                  }
+                  title="字幕控制（开关 / 切换字幕轨 / 双语对照 / 字号）"
+                  className="h-7 px-2 rounded-full flex items-center gap-1 hover:bg-white/15 text-[11.5px] font-medium pressable"
                   style={{
                     color: prefs.subtitle_on_video
-                      ? "var(--brand)"
-                      : "rgba(255,255,255,0.55)",
-                  }}
-                >
-                  <Subtitles size={15} />
-                </button>
-                <button
-                  onClick={() => {
-                    const next = !prefs.bilingual_subtitle;
-                    onUpdatePrefs({
-                      bilingual_subtitle: next,
-                      subtitle_on_video: next ? true : prefs.subtitle_on_video,
-                    });
-                    flashOsd(next ? "双语实时字幕已开启" : "已关闭双语翻译");
-                  }}
-                  title="生肉救星：实时双语对照字幕"
-                  className="w-7.5 h-7.5 rounded-full flex items-center justify-center hover:bg-white/15 pressable"
-                  style={{
-                    color: prefs.bilingual_subtitle
                       ? "#7cdbff"
-                      : "rgba(255,255,255,0.55)",
+                      : "rgba(255,255,255,0.68)",
                   }}
                 >
-                  {translatingSubs ? (
-                    <Loader2 size={14} className="animate-spin" />
-                  ) : (
-                    <Languages size={14.5} />
-                  )}
+                  <Subtitles size={14} />
+                  <span>{prefs.subtitle_on_video ? "字幕开" : "字幕"}</span>
                 </button>
                 <button
                   onClick={() => {
@@ -4218,7 +4578,10 @@ export function CinemaPlayer({
                 </div>
 
                 {/* Action Bar: Dedicated Horizontal Glass Row */}
-                <div className="flex items-center flex-wrap gap-1.5 text-[12.5px] tabular">
+                <div
+                  ref={actionBarRef}
+                  className="flex items-center flex-wrap gap-1.5 text-[12.5px] tabular"
+                >
                   <button
                     onMouseDown={startTriple}
                     onMouseUp={endTriple}
@@ -4350,41 +4713,6 @@ export function CinemaPlayer({
                     <span>稍后再看</span>
                   </button>
 
-                  {playInfo?.audio_url && (
-                    <button
-                      onClick={() =>
-                        onEnterAudioCompanion({
-                          bvid: activeBvid,
-                          title: displayTitle,
-                          cover: detail?.cover || video.cover,
-                          audioUrl: playInfo.audio_url!,
-                          currentTime: videoRef.current?.currentTime || 0,
-                        })
-                      }
-                      className="h-8.5 px-3 rounded-full flex items-center gap-1.5 pressable"
-                      style={{
-                        background: "var(--surface)",
-                        color: "var(--fg-secondary)",
-                      }}
-                    >
-                      <Headphones size={14} />
-                      <span>伴听</span>
-                    </button>
-                  )}
-
-                  <button
-                    onClick={handleAddBookmark}
-                    title="记录当前时间戳书签 (B)"
-                    className="h-8.5 px-3 rounded-full flex items-center gap-1.5 pressable"
-                    style={{
-                      background: "var(--surface)",
-                      color: "var(--fg-secondary)",
-                    }}
-                  >
-                    <BookmarkPlus size={14} />
-                    <span>记书签</span>
-                  </button>
-
                   <button
                     onClick={() => {
                       const sec = Math.max(0, Math.floor(currentTime));
@@ -4407,120 +4735,163 @@ export function CinemaPlayer({
                     }}
                   >
                     <Share2 size={13.5} />
-                    <span>空降分享</span>
+                    <span>分享</span>
                   </button>
 
-                  {onToggleMinimize && (
-                    <button
-                      onClick={onToggleMinimize}
-                      title="缩为小窗继续看，同时自由浏览其他页面"
-                      className="h-8.5 px-3 rounded-full flex items-center gap-1.5 pressable"
+                  <div className="flex-1 min-w-[8px]" />
+
+                  {/* Active Background Status Badges (only shown when actively caching or collaging) */}
+                  {cachingOffline && (
+                    <span
+                      className="h-8.5 px-3 rounded-full inline-flex items-center gap-1.5 text-[12px] font-medium"
                       style={{
-                        background: "var(--surface)",
-                        color: "var(--fg-secondary)",
+                        background: "var(--brand-soft)",
+                        color: "var(--brand-ink)",
                       }}
                     >
-                      <PictureInPicture2 size={14} />
-                      <span>小窗浏览</span>
+                      <Loader2 size={13} className="animate-spin" />
+                      <span>缓存 {cachingOffline.pct}%</span>
+                    </span>
+                  )}
+                  {collageFrames.length > 0 && (
+                    <button
+                      onClick={handleExportCollage}
+                      className="lg-accent-btn h-8.5 px-3 rounded-full flex items-center gap-1.5 text-[12px] font-semibold pressable"
+                    >
+                      生成台词长图 ({collageFrames.length})
                     </button>
                   )}
 
-                  {/* Pop-out Real Independent Frameless Liquid Glass OS Window */}
-                  {!offlineBundle && (
-                    <button
-                      onClick={async () => {
-                        try {
-                          await api.openPopoutWindow(
-                            "video",
-                            activeBvid,
-                            activeTitle,
-                            currentTime,
-                          );
-                          videoRef.current?.pause();
-                          toast.success("已拆出独立置顶液态玻璃小窗");
-                        } catch (e) {
-                          toast.error(String(e));
-                        }
-                      }}
-                      title="拆出为独立系统级置顶液态玻璃小窗，可自由多开"
-                      className="h-8.5 px-3 rounded-full flex items-center gap-1.5 pressable"
-                      style={{
-                        background: "var(--surface)",
-                        color: "var(--fg-secondary)",
-                      }}
-                    >
-                      <ExternalLink size={13.5} style={{ color: "var(--brand)" }} />
-                      <span>独立小窗</span>
-                    </button>
-                  )}
-
-                  {/* True Offline Cache (Video + Audio Lossless MP4 + Danmaku + Subtitles) */}
-                  {!offlineBundle && (
-                    <button
-                      disabled={Boolean(cachingOffline)}
-                      onClick={async () => {
-                        try {
-                          toast.info("开始离线缓存（画质 + 弹幕 + 字幕）…");
-                          const res = await api.cacheVideoOffline({
-                            bvid: activeBvid,
-                            cid: activeCid,
-                            title: activeTitle,
-                            owner: detail?.owner_name || video.owner_name,
-                            coverUrl: detail?.cover || video.cover,
-                            duration: Math.round(duration || video.duration || 0),
-                            qn: requestedQn || 80,
-                          });
-                          toast.success(
-                            res.item.muxed_mp4
-                              ? "离线无损 MP4 缓存完成！可在「片库 → 离线缓存」断网播放"
-                              : "离线缓存完成（双轨模式）！可在「片库 → 离线缓存」断网播放",
-                          );
-                        } catch (e) {
-                          toast.error(String(e));
-                        }
-                      }}
-                      title="打包高清音视频 + 弹幕 + 字幕到本地片库，断网也能播"
-                      className="h-8.5 px-3 rounded-full flex items-center gap-1.5 pressable disabled:opacity-70"
-                      style={{
-                        background: cachingOffline
-                          ? "var(--brand-soft)"
-                          : "var(--surface)",
-                        color: cachingOffline
-                          ? "var(--brand-ink)"
-                          : "var(--fg-secondary)",
-                      }}
-                    >
-                      <HardDrive size={13.5} />
-                      <span>
-                        {cachingOffline
-                          ? `缓存 ${cachingOffline.pct}%`
-                          : "离线缓存"}
-                      </span>
-                    </button>
-                  )}
-
-                  {/* Per-Series OP/ED Skip Popover */}
+                  {/* Grouped Menu 1: Playback, Window & External Player */}
                   <div className="relative">
                     <button
-                      onClick={() => setSkipPopoverOpen((o) => !o)}
-                      title="为当前番剧/合集记忆自动跳过片头片尾"
+                      onClick={() => {
+                        setSkipPopoverOpen(false);
+                        setActionMenu((m) => (m === "playback" ? null : "playback"));
+                      }}
                       className={`h-8.5 px-3 rounded-full flex items-center gap-1.5 pressable ${
-                        activeSkipRule ? "lg-accent-btn" : ""
+                        actionMenu === "playback" || lightsOff || activeSkipRule
+                          ? "lg-accent-btn"
+                          : ""
                       }`}
                       style={{
-                        background: activeSkipRule ? undefined : "var(--surface)",
-                        color: activeSkipRule
-                          ? "var(--brand-ink)"
-                          : "var(--fg-secondary)",
+                        background:
+                          actionMenu === "playback" || lightsOff || activeSkipRule
+                            ? undefined
+                            : "var(--surface)",
+                        color:
+                          actionMenu === "playback" || lightsOff || activeSkipRule
+                            ? "var(--brand-ink)"
+                            : "var(--fg-secondary)",
                       }}
                     >
-                      <FastForward size={13.5} />
-                      <span>
-                        {activeSkipRule
-                          ? `OP ${activeSkipRule.skip_intro_sec}s`
-                          : "跳片头尾"}
-                      </span>
+                      <SlidersHorizontal size={13.5} />
+                      <span>播控 · 窗口</span>
+                      <ChevronDown size={12.5} />
                     </button>
+
+                    {actionMenu === "playback" && (
+                      <div className="lg-popover absolute right-0 top-[calc(100%+6px)] w-56 p-1.5 rounded-[20px] space-y-0.5 text-[12.5px] z-50">
+                        {playInfo?.audio_url && (
+                          <button
+                            onClick={() => {
+                              setActionMenu(null);
+                              onEnterAudioCompanion({
+                                bvid: activeBvid,
+                                title: displayTitle,
+                                cover: detail?.cover || video.cover,
+                                audioUrl: playInfo.audio_url!,
+                                currentTime: videoRef.current?.currentTime || 0,
+                              });
+                            }}
+                            className="w-full h-8.5 px-3 rounded-xl flex items-center gap-2.5 hover:bg-[var(--surface-hover)] pressable"
+                          >
+                            <Headphones size={14} style={{ color: "var(--brand)" }} />
+                            <span>后台伴听模式</span>
+                          </button>
+                        )}
+                        {onToggleMinimize && (
+                          <button
+                            onClick={() => {
+                              setActionMenu(null);
+                              onToggleMinimize();
+                            }}
+                            className="w-full h-8.5 px-3 rounded-xl flex items-center gap-2.5 hover:bg-[var(--surface-hover)] pressable"
+                          >
+                            <PictureInPicture2 size={14} />
+                            <span>缩为应用内小窗</span>
+                          </button>
+                        )}
+                        {!offlineBundle && (
+                          <button
+                            onClick={async () => {
+                              setActionMenu(null);
+                              try {
+                                await api.openPopoutWindow(
+                                  "video",
+                                  activeBvid,
+                                  activeTitle,
+                                  currentTime,
+                                );
+                                videoRef.current?.pause();
+                                toast.success("已拆出独立置顶液态玻璃小窗");
+                              } catch (e) {
+                                toast.error(String(e));
+                              }
+                            }}
+                            className="w-full h-8.5 px-3 rounded-xl flex items-center gap-2.5 hover:bg-[var(--surface-hover)] pressable"
+                          >
+                            <ExternalLink size={14} style={{ color: "var(--brand)" }} />
+                            <span>拆出独立置顶小窗</span>
+                          </button>
+                        )}
+                        <button
+                          onClick={() => {
+                            setActionMenu(null);
+                            setLightsOff((l) => !l);
+                          }}
+                          className="w-full h-8.5 px-3 rounded-xl flex items-center justify-between hover:bg-[var(--surface-hover)] pressable"
+                        >
+                          <span className="flex items-center gap-2.5">
+                            <Lamp size={14} />
+                            <span>{lightsOff ? "开灯恢复" : "关灯看电影 (L)"}</span>
+                          </span>
+                        </button>
+                        <button
+                          onClick={() => {
+                            setActionMenu(null);
+                            setSkipPopoverOpen((o) => !o);
+                          }}
+                          className="w-full h-8.5 px-3 rounded-xl flex items-center justify-between hover:bg-[var(--surface-hover)] pressable"
+                        >
+                          <span className="flex items-center gap-2.5">
+                            <FastForward size={14} />
+                            <span>跳过片头片尾 (OP/ED)</span>
+                          </span>
+                          {activeSkipRule && (
+                            <span className="text-[10.5px] font-mono" style={{ color: "var(--brand)" }}>
+                              {activeSkipRule.skip_intro_sec}s
+                            </span>
+                          )}
+                        </button>
+                        <div className="pt-1 mt-1 border-t border-[var(--divider)]">
+                          <ExternalPlayerMenu
+                            variant="inline-items"
+                            title={displayTitle}
+                            playInfo={playInfo}
+                            danmaku={danmaku}
+                            currentTime={currentTime}
+                            onLaunched={() => {
+                              setActionMenu(null);
+                              if (videoRef.current && !videoRef.current.paused) {
+                                videoRef.current.pause();
+                              }
+                            }}
+                          />
+                        </div>
+                      </div>
+                    )}
+
                     {skipPopoverOpen && (
                       <div className="lg-cinema-drawer absolute right-0 top-[calc(100%+8px)] w-80 rounded-[24px] p-4 z-50">
                         <SkipRulePopover
@@ -4536,145 +4907,143 @@ export function CinemaPlayer({
                     )}
                   </div>
 
-                  {/* A-B Clip & GIF Maker Toggle */}
-                  <button
-                    onClick={() => setClipStudioOpen((o) => !o)}
-                    title="框选名场面一键导出动图 GIF 或视频片段（自动复制发群）"
-                    className={`h-8.5 px-3 rounded-full flex items-center gap-1.5 pressable ${
-                      clipStudioOpen ? "lg-accent-btn" : ""
-                    }`}
-                    style={{
-                      background: clipStudioOpen ? undefined : "var(--surface)",
-                      color: clipStudioOpen
-                        ? "var(--brand-ink)"
-                        : "var(--fg-secondary)",
-                    }}
-                  >
-                    <Scissors size={13.5} />
-                    <span>截GIF/片段</span>
-                  </button>
-
-                  {/* Quick Timestamped Note Capture (N) */}
-                  <button
-                    onClick={() => {
-                      setInspectorTab("notes");
-                      setNoteCaptureTick((t) => t + 1);
-                    }}
-                    title="截当前画面并记录时间戳图文笔记 (快捷键 N)"
-                    className="h-8.5 px-3 rounded-full flex items-center gap-1.5 pressable"
-                    style={{
-                      background: "var(--surface)",
-                      color: "var(--fg-secondary)",
-                    }}
-                  >
-                    <NotebookPen size={13.5} style={{ color: "var(--brand)" }} />
-                    <span>记笔记</span>
-                  </button>
-
-                  <button
-                    onClick={() => handleDownload("mp4")}
-                    disabled={downloading !== null}
-                    title="下载 MP4 视频到本机 Downloads/BiliKino"
-                    className="h-8.5 px-3 rounded-full flex items-center gap-1.5 pressable disabled:opacity-50"
-                    style={{
-                      background: "var(--surface)",
-                      color: "var(--fg-secondary)",
-                    }}
-                  >
-                    <Download size={13.5} />
-                    <span>{downloading === "mp4" ? "下载中…" : "MP4"}</span>
-                  </button>
-
-                  {playInfo?.audio_url && (
+                  {/* Grouped Menu 2: Create, Offline Cache & Export Toolkit */}
+                  <div className="relative">
                     <button
-                      onClick={() => handleDownload("m4a")}
-                      disabled={downloading !== null}
-                      title="导出纯音频 M4A 到本机 Downloads/BiliKino"
-                      className="h-8.5 px-3 rounded-full flex items-center gap-1.5 pressable disabled:opacity-50"
+                      onClick={() => {
+                        setSkipPopoverOpen(false);
+                        setActionMenu((m) => (m === "tools" ? null : "tools"));
+                      }}
+                      className={`h-8.5 px-3 rounded-full flex items-center gap-1.5 pressable ${
+                        actionMenu === "tools" || clipStudioOpen ? "lg-accent-btn" : ""
+                      }`}
                       style={{
-                        background: "var(--surface)",
-                        color: "var(--fg-secondary)",
+                        background:
+                          actionMenu === "tools" || clipStudioOpen
+                            ? undefined
+                            : "var(--surface)",
+                        color:
+                          actionMenu === "tools" || clipStudioOpen
+                            ? "var(--brand-ink)"
+                            : "var(--fg-secondary)",
                       }}
                     >
                       <Download size={13.5} />
-                      <span>{downloading === "m4a" ? "导出中…" : "音频"}</span>
+                      <span>创作 · 导出</span>
+                      <ChevronDown size={12.5} />
                     </button>
-                  )}
 
-                  {/* Lights-Off Cinema Mode Toggle */}
-                  <button
-                    onClick={() => setLightsOff((l) => !l)}
-                    title="关灯看电影（柔和暗化四周）"
-                    className={`h-8.5 px-3 rounded-full flex items-center gap-1.5 pressable ${
-                      lightsOff ? "lg-accent-btn" : ""
-                    }`}
-                    style={{
-                      background: lightsOff ? undefined : "var(--surface)",
-                      color: lightsOff ? "var(--brand-ink)" : "var(--fg-secondary)",
-                    }}
-                  >
-                    <Lamp size={13.5} />
-                    <span>{lightsOff ? "开灯" : "关灯"}</span>
-                  </button>
+                    {actionMenu === "tools" && (
+                      <div className="lg-popover absolute right-0 top-[calc(100%+6px)] w-56 p-1.5 rounded-[20px] space-y-0.5 text-[12.5px] z-50">
+                        {!offlineBundle && (
+                          <button
+                            disabled={Boolean(cachingOffline)}
+                            onClick={async () => {
+                              setActionMenu(null);
+                              try {
+                                toast.info("开始离线缓存（画质 + 弹幕 + 字幕）…");
+                                const res = await api.cacheVideoOffline({
+                                  bvid: activeBvid,
+                                  cid: activeCid,
+                                  title: activeTitle,
+                                  owner: detail?.owner_name || video.owner_name,
+                                  coverUrl: detail?.cover || video.cover,
+                                  duration: Math.round(duration || video.duration || 0),
+                                  qn: requestedQn || 80,
+                                });
+                                toast.success(
+                                  res.item.muxed_mp4
+                                    ? "离线无损 MP4 缓存完成！可在「片库 → 离线缓存」断网播放"
+                                    : "离线缓存完成（双轨模式）！可在「片库 → 离线缓存」断网播放",
+                                );
+                              } catch (e) {
+                                toast.error(String(e));
+                              }
+                            }}
+                            className="w-full h-8.5 px-3 rounded-xl flex items-center gap-2.5 hover:bg-[var(--surface-hover)] pressable disabled:opacity-60"
+                          >
+                            <HardDrive size={14} style={{ color: "var(--brand)" }} />
+                            <span>离线缓存到片库</span>
+                          </button>
+                        )}
+                        <button
+                          onClick={() => {
+                            setActionMenu(null);
+                            handleDownload("mp4");
+                          }}
+                          disabled={downloading !== null}
+                          className="w-full h-8.5 px-3 rounded-xl flex items-center gap-2.5 hover:bg-[var(--surface-hover)] pressable disabled:opacity-50"
+                        >
+                          <Download size={14} />
+                          <span>{downloading === "mp4" ? "正在下载 MP4…" : "下载 MP4 视频"}</span>
+                        </button>
+                        {playInfo?.audio_url && (
+                          <button
+                            onClick={() => {
+                              setActionMenu(null);
+                              handleDownload("m4a");
+                            }}
+                            disabled={downloading !== null}
+                            className="w-full h-8.5 px-3 rounded-xl flex items-center gap-2.5 hover:bg-[var(--surface-hover)] pressable disabled:opacity-50"
+                          >
+                            <Headphones size={14} />
+                            <span>{downloading === "m4a" ? "正在导出音频…" : "提取纯音频 (M4A)"}</span>
+                          </button>
+                        )}
 
-                  {/* Movie Subtitle Long-Image Collage (+帧 & 导出长图) */}
-                  <button
-                    onClick={handleAddCollageFrame}
-                    title="截取当前画面与字幕，拼成电影台词长图"
-                    className="h-8.5 px-3 rounded-full flex items-center gap-1.5 pressable"
-                    style={{
-                      background: "var(--surface)",
-                      color: "var(--fg-secondary)",
-                    }}
-                  >
-                    <Layers size={13.5} />
-                    <span>
-                      {collageFrames.length > 0
-                        ? `拼台词 (${collageFrames.length})`
-                        : "拼台词"}
-                    </span>
-                  </button>
-                  {collageFrames.length > 0 && (
-                    <button
-                      onClick={handleExportCollage}
-                      className="lg-accent-btn h-8.5 px-3 rounded-full flex items-center gap-1.5 text-[12px] font-semibold pressable"
-                    >
-                      生成长图 ({collageFrames.length})
-                    </button>
-                  )}
+                        <div className="my-1 border-t border-[var(--divider)]" />
 
-                  {/* External Player Handoff (mpv / PotPlayer with Stream + .ass Danmaku) */}
-                  <ExternalPlayerMenu
-                    title={displayTitle}
-                    playInfo={playInfo}
-                    danmaku={danmaku}
-                    currentTime={currentTime}
-                    onLaunched={() => {
-                      if (videoRef.current && !videoRef.current.paused) {
-                        videoRef.current.pause();
-                      }
-                    }}
-                  />
+                        <button
+                          onClick={() => {
+                            setActionMenu(null);
+                            setClipStudioOpen((o) => !o);
+                          }}
+                          className="w-full h-8.5 px-3 rounded-xl flex items-center gap-2.5 hover:bg-[var(--surface-hover)] pressable"
+                        >
+                          <Scissors size={14} />
+                          <span>截 GIF / 短视频片段</span>
+                        </button>
+                        <button
+                          onClick={() => {
+                            setActionMenu(null);
+                            setInspectorTab("notes");
+                            setNoteCaptureTick((t) => t + 1);
+                          }}
+                          className="w-full h-8.5 px-3 rounded-xl flex items-center gap-2.5 hover:bg-[var(--surface-hover)] pressable"
+                        >
+                          <NotebookPen size={14} style={{ color: "var(--brand)" }} />
+                          <span>记图文笔记 (N)</span>
+                        </button>
+                        <button
+                          onClick={() => {
+                            setActionMenu(null);
+                            handleAddBookmark();
+                          }}
+                          className="w-full h-8.5 px-3 rounded-xl flex items-center gap-2.5 hover:bg-[var(--surface-hover)] pressable"
+                        >
+                          <BookmarkPlus size={14} />
+                          <span>记时间戳书签 (B)</span>
+                        </button>
+                        <button
+                          onClick={() => {
+                            setActionMenu(null);
+                            handleAddCollageFrame();
+                          }}
+                          className="w-full h-8.5 px-3 rounded-xl flex items-center gap-2.5 hover:bg-[var(--surface-hover)] pressable"
+                        >
+                          <Layers size={14} />
+                          <span>
+                            {collageFrames.length > 0
+                              ? `拼台词长图 (+1 · 已截 ${collageFrames.length} 帧)`
+                              : "拼电影台词长图"}
+                          </span>
+                        </button>
 
-                  {/* Resource Export Toolkit (HD Cover / ASS Danmaku / SRT Subtitles / AI Markdown) */}
-                  <div className="relative">
-                    <button
-                      onClick={() => setExportMenuOpen((o) => !o)}
-                      title="导出高清原图封面 / ASS 弹幕 / SRT 字幕 / AI 笔记"
-                      className="h-8.5 px-3 rounded-full flex items-center gap-1.5 pressable"
-                      style={{
-                        background: "var(--surface)",
-                        color: "var(--fg-secondary)",
-                      }}
-                    >
-                      <FileText size={13.5} />
-                      <span>导出</span>
-                    </button>
-                    {exportMenuOpen && (
-                      <div className="lg-popover absolute right-0 top-[calc(100%+6px)] w-48 p-1.5 rounded-[20px] space-y-0.5 text-[12px] z-40">
+                        <div className="my-1 border-t border-[var(--divider)]" />
+
                         <button
                           onClick={async () => {
-                            setExportMenuOpen(false);
+                            setActionMenu(null);
                             try {
                               const p = await api.saveHdCover(
                                 detail?.cover || video.cover,
@@ -4690,13 +5059,14 @@ export function CinemaPlayer({
                               toast.error(String(e));
                             }
                           }}
-                          className="w-full h-8 px-3 rounded-xl text-left hover:bg-[var(--surface-hover)] pressable"
+                          className="w-full h-8 px-3 rounded-xl flex items-center gap-2.5 text-left hover:bg-[var(--surface-hover)] pressable text-[12px]"
                         >
-                          下载无水印原图封面
+                          <FileText size={13} />
+                          <span>下载无水印原图封面</span>
                         </button>
                         <button
                           onClick={async () => {
-                            setExportMenuOpen(false);
+                            setActionMenu(null);
                             if (danmaku.length === 0) {
                               toast.info("当前视频暂无弹幕可导出");
                               return;
@@ -4712,13 +5082,14 @@ export function CinemaPlayer({
                               },
                             });
                           }}
-                          className="w-full h-8 px-3 rounded-xl text-left hover:bg-[var(--surface-hover)] pressable"
+                          className="w-full h-8 px-3 rounded-xl flex items-center gap-2.5 text-left hover:bg-[var(--surface-hover)] pressable text-[12px]"
                         >
-                          导出 ASS 弹幕 ({danmaku.length})
+                          <FileText size={13} />
+                          <span>导出 ASS 弹幕 ({danmaku.length})</span>
                         </button>
                         <button
                           onClick={async () => {
-                            setExportMenuOpen(false);
+                            setActionMenu(null);
                             if (subtitles.length === 0) {
                               toast.info("当前视频暂无可用字幕");
                               return;
@@ -4734,14 +5105,15 @@ export function CinemaPlayer({
                               },
                             });
                           }}
-                          className="w-full h-8 px-3 rounded-xl text-left hover:bg-[var(--surface-hover)] pressable"
+                          className="w-full h-8 px-3 rounded-xl flex items-center gap-2.5 text-left hover:bg-[var(--surface-hover)] pressable text-[12px]"
                         >
-                          导出 SRT 字幕 ({subtitles.length})
+                          <FileText size={13} />
+                          <span>导出 SRT 字幕 ({subtitles.length})</span>
                         </button>
                         {biliAiSummary && (
                           <button
                             onClick={async () => {
-                              setExportMenuOpen(false);
+                              setActionMenu(null);
                               const p = await api.exportTextFile(
                                 `${activeBvid}_AI笔记.md`,
                                 buildAiSummaryMarkdown(
@@ -4757,9 +5129,10 @@ export function CinemaPlayer({
                                 },
                               });
                             }}
-                            className="w-full h-8 px-3 rounded-xl text-left hover:bg-[var(--surface-hover)] pressable"
+                            className="w-full h-8 px-3 rounded-xl flex items-center gap-2.5 text-left hover:bg-[var(--surface-hover)] pressable text-[12px]"
                           >
-                            导出 AI 省流笔记 (.md)
+                            <Sparkles size={13} />
+                            <span>导出 AI 省流笔记 (.md)</span>
                           </button>
                         )}
                       </div>
@@ -5004,6 +5377,7 @@ export function CinemaPlayer({
                           detail.owner_name,
                           detail.owner_face || "",
                         );
+                        setSpecialCare(next);
                         toast.success(
                           next
                             ? `已开启「${detail.owner_name}」开播与新稿桌面推送`
@@ -5013,11 +5387,19 @@ export function CinemaPlayer({
                         toast.error(String(e));
                       }
                     }}
-                    title="特别关心（开播/新视频弹桌面通知）"
-                    className="lg-surface w-8 h-8 rounded-full flex items-center justify-center pressable"
-                    style={{ color: "var(--accent-ink)" }}
+                    title={
+                      specialCare
+                        ? "已开启特别关心（点击取消）"
+                        : "开启特别关心（开播/新视频弹桌面通知）"
+                    }
+                    className={`w-8 h-8 rounded-full flex items-center justify-center pressable ${
+                      specialCare ? "lg-accent-btn" : "lg-surface"
+                    }`}
+                    style={{
+                      color: specialCare ? "var(--accent)" : "var(--fg-secondary)",
+                    }}
                   >
-                    <BellRing size={13} />
+                    <BellRing size={13} fill={specialCare ? "currentColor" : "none"} />
                   </button>
                   <button
                     onClick={handleFollowUp}
@@ -5712,100 +6094,31 @@ export function CinemaPlayer({
         aid={activeAid}
         onClose={() => setFavOpen(false)}
         onSaved={(msg, hasAny) => {
+          setDetail((prev) =>
+            prev && hasAny !== favorited
+              ? {
+                  ...prev,
+                  favorites: Math.max(0, prev.favorites + (hasAny ? 1 : -1)),
+                }
+              : prev,
+          );
           setFavorited(hasAny);
           toast.success(msg);
         }}
         onRequireLogin={onRequireLogin}
       />
 
-      {/* Comment Picture Multi-Photo Liquid Glass Lightbox */}
-      <AnimatePresence>
-        {lightbox && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.15 }}
-            onClick={() => setLightbox(null)}
-            className="fixed inset-0 z-50 flex items-center justify-center p-6 cursor-zoom-out"
-            style={{
-              background: "rgba(10, 12, 16, 0.80)",
-              backdropFilter: "blur(14px)",
-            }}
-          >
-            <button
-              onClick={() => setLightbox(null)}
-              className="lg-cinema absolute top-5 right-5 w-10 h-10 rounded-full flex items-center justify-center text-white pressable"
-            >
-              <X size={18} />
-            </button>
-            {lightbox.images.length > 1 && (
-              <>
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setLightbox((lb) =>
-                      lb
-                        ? {
-                            ...lb,
-                            index:
-                              (lb.index - 1 + lb.images.length) %
-                              lb.images.length,
-                          }
-                        : null,
-                    );
-                  }}
-                  className="lg-cinema absolute left-5 top-1/2 -translate-y-1/2 w-10 h-10 rounded-full flex items-center justify-center text-white pressable"
-                >
-                  <ChevronLeft size={20} />
-                </button>
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setLightbox((lb) =>
-                      lb
-                        ? { ...lb, index: (lb.index + 1) % lb.images.length }
-                        : null,
-                    );
-                  }}
-                  className="lg-cinema absolute right-5 top-1/2 -translate-y-1/2 w-10 h-10 rounded-full flex items-center justify-center text-white pressable"
-                >
-                  <ChevronRight size={20} />
-                </button>
-              </>
-            )}
-            <motion.img
-              key={lightbox.images[lightbox.index]}
-              initial={{ scale: 0.94, opacity: 0.6 }}
-              animate={{ scale: 1, opacity: 1 }}
-              src={lightbox.images[lightbox.index]}
-              alt=""
-              onClick={(e) => e.stopPropagation()}
-              className="max-w-[88vw] max-h-[84vh] rounded-2xl object-contain shadow-2xl cursor-default"
-            />
-            <div className="absolute bottom-6 flex items-center gap-2">
-              <button
-                onClick={async (e) => {
-                  e.stopPropagation();
-                  const ok = await copyImageToClipboard(
-                    lightbox.images[lightbox.index],
-                  );
-                  if (ok) toast.success("已复制原图到剪贴板，可直接粘贴发微信/QQ");
-                  else toast.error("复制图片失败");
-                }}
-                className="lg-cinema h-9 px-4 rounded-full text-[12px] font-medium text-white flex items-center gap-1.5 pressable"
-              >
-                <Copy size={13.5} /> 一键复制表情包 / 原图
-              </button>
-              {lightbox.images.length > 1 && (
-                <div className="lg-cinema h-9 px-3.5 rounded-full text-[12px] font-mono text-white flex items-center">
-                  {lightbox.index + 1} / {lightbox.images.length}
-                </div>
-              )}
-            </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+      {/* Comment Picture Multi-Photo Portal Lightbox */}
+      {lightbox && (
+        <ImageLightbox
+          images={lightbox.images}
+          index={lightbox.index}
+          onChangeIndex={(nextIdx) =>
+            setLightbox((lb) => (lb ? { ...lb, index: nextIdx } : null))
+          }
+          onClose={() => setLightbox(null)}
+        />
+      )}
       {onEnqueueBatchCache && (
         <BatchCacheModal
           open={batchCacheOpen}

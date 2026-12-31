@@ -34,6 +34,7 @@ import {
   HardDrive,
 } from "lucide-react";
 import { WhisperMessagesPanel } from "./WhisperMessagesPanel";
+import { BiliKinoMark } from "./BiliKinoMark";
 import {
   api,
   type DownloadProgressEvent,
@@ -328,9 +329,10 @@ export function TopGlassDock({
               title="BiliKino · 哔哩映社"
               className="lg-capsule h-10 pl-2 pr-3.5 rounded-full flex items-center gap-2 pressable shrink-0"
             >
-              <span className="lg-accent-btn relative z-10 w-6.5 h-6.5 rounded-full flex items-center justify-center text-[12px] font-bold">
-                B
-              </span>
+              <BiliKinoMark
+                size={26}
+                className="relative z-10 rounded-[7px] shrink-0"
+              />
               <span className="relative z-10 text-[13.5px] font-bold tracking-[-0.02em]">
                 BiliKino
               </span>

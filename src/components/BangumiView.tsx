@@ -49,15 +49,17 @@ const INDEX_AREAS = [
   { id: 3, label: "美国" },
 ];
 
+const CURRENT_YEAR = new Date().getFullYear();
 const INDEX_YEARS = [
   { id: "-1", label: "全部年份" },
-  { id: "[2026,2027)", label: "2026" },
-  { id: "[2025,2026)", label: "2025" },
-  { id: "[2024,2025)", label: "2024" },
-  { id: "[2023,2024)", label: "2023" },
-  { id: "[2022,2023)", label: "2022" },
-  { id: "[2021,2022)", label: "2021" },
-  { id: "[2015,2021)", label: "2015-2020" },
+  ...Array.from({ length: 6 }, (_, i) => {
+    const y = CURRENT_YEAR - i;
+    return { id: `[${y},${y + 1})`, label: String(y) };
+  }),
+  {
+    id: `[${CURRENT_YEAR - 11},${CURRENT_YEAR - 5})`,
+    label: `${CURRENT_YEAR - 11}-${CURRENT_YEAR - 6}`,
+  },
 ];
 
 export function BangumiView({

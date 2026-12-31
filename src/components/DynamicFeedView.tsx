@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { motion, AnimatePresence } from "motion/react";
+import { motion } from "motion/react";
 import {
   ThumbsUp,
   MessageCircle,
@@ -8,21 +8,26 @@ import {
   Radio,
   RotateCw,
   LogIn,
-  X,
   Loader2,
   Clock,
   Search,
   Send,
   CalendarClock,
-  ChevronLeft,
-  ChevronRight,
+  ExternalLink,
+  Image as ImageIcon,
+  Link2,
+  ShoppingBag,
+  FileText,
 } from "lucide-react";
 import { toast } from "sonner";
+import { ImageLightbox } from "./ImageLightbox";
 import {
   api,
   type BangumiDetail,
   type CommentItem,
+  type DynamicExtraCard,
   type DynamicPost,
+  type DynamicRichNode,
   type LiveRoom,
   type UpSearchItem,
   type VideoCard,
@@ -89,6 +94,8 @@ export function DynamicFeedView({
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [likedIds, setLikedIds] = useState<Record<string, boolean>>({});
+  const [expandedTexts, setExpandedTexts] = useState<Record<string, boolean>>({});
+  const [tallImgKeys, setTallImgKeys] = useState<Record<string, boolean>>({});
   const [lightbox, setLightbox] = useState<{ images: string[]; index: number } | null>(null);
 
   // Inline Interactive Dynamic Comments, Publish & Repost
@@ -193,27 +200,47 @@ export function DynamicFeedView({
     return () => obs.disconnect();
   }, [offset, loading, loadingMore, posts.length]);
 
-  useEffect(() => {
-    if (!lightbox) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setLightbox(null);
-      else if (e.key === "ArrowLeft")
-        setLightbox((lb) =>
-          lb
-            ? {
-                ...lb,
-                index: (lb.index - 1 + lb.images.length) % lb.images.length,
-              }
-            : null,
-        );
-      else if (e.key === "ArrowRight")
-        setLightbox((lb) =>
-          lb ? { ...lb, index: (lb.index + 1) % lb.images.length } : null,
-        );
+  // Deterministic Chronological Shortest-Column 2-Column Split:
+  // Preserves visual left->right, top->bottom time order with ZERO giant vertical voids
+  // and zero column-jumping when loading more posts.
+  const [leftColPosts, rightColPosts] = useMemo(() => {
+    const left: DynamicPost[] = [];
+    const right: DynamicPost[] = [];
+    let leftH = 0;
+    let rightH = 0;
+
+    const estimateHeight = (p: DynamicPost): number => {
+      let h = 115; // header + actions + padding
+      if (p.text) {
+        const lines = Math.min(6, Math.ceil(p.text.length / 26) + (p.text.split("\n").length - 1));
+        h += lines * 22;
+      }
+      if (p.images.length === 1) h += 310;
+      else if (p.images.length === 2) h += 210;
+      else if (p.images.length === 3) h += 160;
+      else if (p.images.length === 4) h += 380;
+      else if (p.images.length >= 5 && p.images.length <= 6) h += 290;
+      else if (p.images.length >= 7) h += 420;
+      if (p.video) h += 135;
+      if (p.live_room) h += 135;
+      if (p.extra_cards && p.extra_cards.length > 0) h += p.extra_cards.length * 80;
+      else if (p.extra_title) h += 76;
+      if (p.origin) h += 210;
+      return h;
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [lightbox]);
+
+    for (const post of visiblePosts) {
+      const est = estimateHeight(post);
+      if (leftH <= rightH) {
+        left.push(post);
+        leftH += est;
+      } else {
+        right.push(post);
+        rightH += est;
+      }
+    }
+    return [left, right];
+  }, [visiblePosts]);
 
   const handleToggleLike = async (post: DynamicPost) => {
     const cur = likedIds[post.id_str] ?? post.liked;
@@ -340,74 +367,370 @@ export function DynamicFeedView({
     }
   };
 
-  const renderMediaBlock = (post: DynamicPost, isNested = false) => (
-    <div className="space-y-2.5">
-      {post.text && (
-        <p className="text-[13.5px] leading-[1.62] whitespace-pre-wrap break-words">
-          {renderRichText(post.text, post.emotes)}
-        </p>
-      )}
+  const handleOpenExternal = (url?: string) => {
+    if (!url) return;
+    const normalized = url.startsWith("//") ? `https:${url}` : url;
+    api.openExternalUrl(normalized).catch(() => {
+      toast.error("打开外部链接失败");
+    });
+  };
 
-      {/* Rich Reservation / Vote Card */}
-      {post.extra_title && (
-        <div
-          className="p-3 rounded-[13px] flex items-center gap-2.5"
-          style={{
-            background: "var(--surface)",
-            border: "1px solid var(--divider)",
-          }}
-        >
+  const handleOpenBvid = (bvid: string, fallbackTitle = "") => {
+    if (!bvid) return;
+    onPlayVideo({
+      bvid,
+      aid: 0,
+      cid: 0,
+      title: fallbackTitle || bvid,
+      cover: "",
+      owner_name: "",
+      owner_mid: 0,
+      owner_face: "",
+      views: 0,
+      danmaku: 0,
+      duration: 0,
+      pubdate: 0,
+      badge: "",
+    });
+  };
+
+  const renderRichNodes = (nodes: DynamicRichNode[]) =>
+    nodes.map((node, idx) => {
+      if (node.kind === "emoji" && node.icon_url) {
+        return (
+          <img
+            key={`${idx}-${node.text}`}
+            src={node.icon_url}
+            alt={node.text}
+            title={node.text}
+            className="inline-block w-5 h-5 align-[-4px] mx-0.5 object-contain"
+          />
+        );
+      }
+      if (node.kind === "bv" && node.rid) {
+        return (
+          <button
+            key={idx}
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              handleOpenBvid(node.rid!, node.text);
+            }}
+            className="inline-flex items-center gap-0.5 mx-0.5 px-1.5 py-0.2 rounded-md text-[12.5px] font-medium hover:underline align-baseline"
+            style={{
+              background: "var(--brand-soft)",
+              color: "var(--brand-ink)",
+            }}
+          >
+            <Play size={10.5} fill="currentColor" strokeWidth={0} />
+            <span>{node.text || node.rid}</span>
+          </button>
+        );
+      }
+      if (node.kind === "at") {
+        const mid = Number(node.rid || 0);
+        return (
+          <button
+            key={idx}
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              if (mid > 0) onOpenUpSpace(mid, node.text.replace(/^@/, ""));
+              else if (node.jump_url) handleOpenExternal(node.jump_url);
+            }}
+            className="inline mx-0.5 font-medium hover:underline"
+            style={{ color: "var(--brand-ink)" }}
+          >
+            {node.text}
+          </button>
+        );
+      }
+      if (node.kind === "view_picture") {
+        return (
+          <button
+            key={idx}
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              if (node.pics && node.pics.length > 0) {
+                setLightbox({ images: node.pics, index: 0 });
+              } else if (node.jump_url) {
+                handleOpenExternal(node.jump_url);
+              }
+            }}
+            className="inline-flex items-center gap-1 mx-0.5 px-1.5 py-0.2 rounded-md text-[12px] font-medium hover:underline align-baseline"
+            style={{
+              background: "var(--brand-soft)",
+              color: "var(--brand-ink)",
+            }}
+          >
+            <ImageIcon size={11} />
+            <span>{node.text || "查看图片"}</span>
+          </button>
+        );
+      }
+      if (
+        node.kind === "web" ||
+        node.kind === "goods" ||
+        node.kind === "lottery" ||
+        node.kind === "topic"
+      ) {
+        return (
+          <button
+            key={idx}
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              if (node.jump_url) handleOpenExternal(node.jump_url);
+            }}
+            className="inline-flex items-center gap-0.5 mx-0.5 font-medium hover:underline align-baseline"
+            style={{ color: "var(--brand-ink)" }}
+            title={node.jump_url || node.text}
+          >
+            {node.kind === "web" && <Link2 size={11.5} className="shrink-0" />}
+            {node.kind === "goods" && <ShoppingBag size={11} className="shrink-0" />}
+            <span>{node.text}</span>
+          </button>
+        );
+      }
+      return <span key={idx}>{node.text}</span>;
+    });
+
+  const renderExtraCard = (card: DynamicExtraCard, idx: number, postId: string) => {
+    const clickable = Boolean(card.bvid || card.jump_url);
+    const onCardClick = () => {
+      if (card.bvid) handleOpenBvid(card.bvid, card.title);
+      else if (card.jump_url) handleOpenExternal(card.jump_url);
+    };
+    return (
+      <div
+        key={`${postId}-card-${idx}`}
+        onClick={clickable ? onCardClick : undefined}
+        className={`group p-2.5 rounded-[14px] flex items-center gap-3 transition-colors ${
+          clickable ? "cursor-pointer hover:bg-[var(--surface-hover)]" : ""
+        }`}
+        style={{
+          background: "var(--surface)",
+          border: "1px solid var(--divider)",
+        }}
+      >
+        {card.cover ? (
+          <div
+            className="relative w-[84px] h-[56px] rounded-[10px] overflow-hidden shrink-0"
+            style={{ background: "var(--skeleton)" }}
+          >
+            <img
+              src={card.cover}
+              alt=""
+              loading="lazy"
+              className="w-full h-full object-cover group-hover:scale-[1.04] transition-transform duration-200"
+            />
+          </div>
+        ) : (
           <span
-            className="w-8.5 h-8.5 rounded-xl flex items-center justify-center shrink-0"
+            className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0"
             style={{ background: "var(--brand-soft)", color: "var(--brand)" }}
           >
-            <CalendarClock size={16} />
+            {card.kind === "reserve" || card.kind === "vote" ? (
+              <CalendarClock size={16} />
+            ) : card.kind === "goods" ? (
+              <ShoppingBag size={16} />
+            ) : card.kind === "article" ? (
+              <FileText size={16} />
+            ) : (
+              <Link2 size={16} />
+            )}
           </span>
-          <div className="min-w-0 flex-1">
-            <div className="text-[13px] font-semibold truncate">
-              {post.extra_title}
+        )}
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-1.5 min-w-0">
+            {card.badge && (
+              <span
+                className="px-1.5 py-0.5 rounded-md text-[10px] font-semibold shrink-0"
+                style={{
+                  background: "var(--brand-soft)",
+                  color: "var(--brand-ink)",
+                }}
+              >
+                {card.badge}
+              </span>
+            )}
+            <span className="text-[13px] font-semibold truncate group-hover:text-[var(--brand)]">
+              {card.title}
+            </span>
+          </div>
+          {card.desc && (
+            <div
+              className="text-[11.5px] line-clamp-1 mt-0.5"
+              style={{ color: "var(--fg-muted)" }}
+            >
+              {card.desc}
             </div>
-            {post.extra_desc && (
-              <div
-                className="text-[11.5px] truncate mt-0.5"
+          )}
+        </div>
+        {clickable && (
+          <ExternalLink
+            size={13.5}
+            className="shrink-0 opacity-60 group-hover:opacity-100"
+            style={{ color: "var(--fg-secondary)" }}
+          />
+        )}
+      </div>
+    );
+  };
+
+  const renderMediaBlock = (post: DynamicPost, isNested = false) => {
+    const hasRich = Boolean(post.rich_nodes && post.rich_nodes.length > 0);
+    const plainLen = post.text.length;
+    const isLongText = plainLen > 240 || post.text.split("\n").length > 6;
+    const isExpanded = Boolean(expandedTexts[post.id_str]);
+    const cards = post.extra_cards || [];
+
+    return (
+    <div className="space-y-2.5">
+      {(hasRich || post.text) && (
+        <div className="space-y-1">
+          <p
+            className={`text-[13.5px] leading-[1.64] whitespace-pre-wrap break-words ${
+              isLongText && !isExpanded ? "line-clamp-6" : ""
+            }`}
+          >
+            {hasRich
+              ? renderRichNodes(post.rich_nodes!)
+              : renderRichText(post.text, post.emotes)}
+          </p>
+          <div className="flex items-center gap-3">
+            {isLongText && (
+              <button
+                type="button"
+                onClick={() =>
+                  setExpandedTexts((m) => ({
+                    ...m,
+                    [post.id_str]: !m[post.id_str],
+                  }))
+                }
+                className="text-[12px] font-medium hover:underline"
+                style={{ color: "var(--brand-ink)" }}
+              >
+                {isExpanded ? "收起全文" : "展开全文"}
+              </button>
+            )}
+            {post.opus_url && (
+              <button
+                type="button"
+                onClick={() => handleOpenExternal(post.opus_url)}
+                className="inline-flex items-center gap-1 text-[11.5px] hover:underline"
                 style={{ color: "var(--fg-muted)" }}
               >
-                {post.extra_desc}
-              </div>
+                <span>查看完整图文</span>
+                <ExternalLink size={11} />
+              </button>
             )}
           </div>
         </div>
       )}
 
-      {/* Multi-Image Grid (1..9 photos with Multi-Photo Lightbox) */}
+      {/* Rich Attached Cards (External Links / Related UGC / Articles / Goods / Reservations / Votes / Courses) */}
+      {cards.length > 0 ? (
+        <div className="space-y-2">
+          {cards.map((card, idx) => renderExtraCard(card, idx, post.id_str))}
+        </div>
+      ) : (
+        post.extra_title && (
+          <div
+            className="p-3 rounded-[13px] flex items-center gap-2.5"
+            style={{
+              background: "var(--surface)",
+              border: "1px solid var(--divider)",
+            }}
+          >
+            <span
+              className="w-8.5 h-8.5 rounded-xl flex items-center justify-center shrink-0"
+              style={{ background: "var(--brand-soft)", color: "var(--brand)" }}
+            >
+              <CalendarClock size={16} />
+            </span>
+            <div className="min-w-0 flex-1">
+              <div className="text-[13px] font-semibold truncate">
+                {post.extra_title}
+              </div>
+              {post.extra_desc && (
+                <div
+                  className="text-[11.5px] truncate mt-0.5"
+                  style={{ color: "var(--fg-muted)" }}
+                >
+                  {post.extra_desc}
+                </div>
+              )}
+            </div>
+          </div>
+        )
+      )}
+
+      {/* Multi-Image Grid (Smart Tall Infographic Preview + Multi-Photo Portal Lightbox) */}
       {post.images.length > 0 && (
         <div
           className={
             post.images.length === 1
-              ? "max-w-[380px]"
+              ? "inline-block max-w-full"
               : post.images.length === 2 || post.images.length === 4
                 ? "grid grid-cols-2 gap-2"
                 : "grid grid-cols-3 gap-1.5"
           }
         >
-          {post.images.slice(0, 9).map((img, i) => (
-            <button
-              key={`${post.id_str}-img-${i}`}
-              type="button"
-              onClick={() => setLightbox({ images: post.images, index: i })}
-              className={`rounded-xl overflow-hidden pressable cursor-zoom-in ${
-                post.images.length === 1 ? "max-h-[290px]" : "aspect-square"
-              }`}
-              style={{ background: "var(--skeleton)" }}
-            >
-              <img
-                src={img}
-                alt=""
-                loading="lazy"
-                className="w-full h-full object-cover hover:scale-[1.03] transition-transform duration-200"
-              />
-            </button>
-          ))}
+          {post.images.slice(0, 9).map((img, i) => {
+            const imgKey = `${post.id_str}-img-${i}`;
+            const isSingle = post.images.length === 1;
+            const isTall = Boolean(tallImgKeys[imgKey]);
+            return (
+              <button
+                key={imgKey}
+                type="button"
+                onClick={() => setLightbox({ images: post.images, index: i })}
+                className={`relative rounded-xl overflow-hidden pressable cursor-zoom-in block ${
+                  isSingle
+                    ? isTall
+                      ? "w-[260px] h-[340px]"
+                      : "max-w-[420px] max-h-[340px]"
+                    : "aspect-square w-full"
+                }`}
+                style={{ background: "var(--skeleton)" }}
+              >
+                <img
+                  src={img}
+                  alt=""
+                  loading="lazy"
+                  onLoad={(e) => {
+                    if (!isSingle) return;
+                    const el = e.currentTarget;
+                    if (
+                      el.naturalWidth > 0 &&
+                      el.naturalHeight / el.naturalWidth > 1.9
+                    ) {
+                      setTallImgKeys((prev) =>
+                        prev[imgKey] ? prev : { ...prev, [imgKey]: true },
+                      );
+                    }
+                  }}
+                  className={
+                    isSingle
+                      ? isTall
+                        ? "w-full h-full object-cover object-top hover:scale-[1.02] transition-transform duration-200"
+                        : "max-w-full max-h-[340px] w-auto h-auto object-contain hover:scale-[1.02] transition-transform duration-200"
+                      : "w-full h-full object-cover hover:scale-[1.03] transition-transform duration-200"
+                  }
+                />
+                {isSingle && isTall && (
+                  <span
+                    className="pointer-events-none absolute bottom-2 right-2 px-2 py-0.5 rounded-full text-[11px] font-semibold text-white backdrop-blur-md"
+                    style={{ background: "rgba(15, 17, 23, 0.72)" }}
+                  >
+                    长图 · 点击阅读
+                  </span>
+                )}
+              </button>
+            );
+          })}
         </div>
       )}
 
@@ -562,7 +885,8 @@ export function DynamicFeedView({
         </div>
       )}
     </div>
-  );
+    );
+  };
 
   if (error === "NOT_LOGGED_IN") {
     return (
@@ -860,9 +1184,9 @@ export function DynamicFeedView({
               })}
           </div>
         ) : (
-          /* Full-Width 2-Column Masonry Grid (Large R-Corner Liquid Glass Cards!) */
-          <div className="columns-1 xl:columns-2 gap-4">
-            {visiblePosts.map((post) => {
+          /* Chronological Height-Balanced 2-Column Feed (Tight packing, zero giant voids, strictly time-ordered!) */
+          (() => {
+            const renderPostCard = (post: DynamicPost) => {
               const isLiked = likedIds[post.id_str] ?? post.liked;
               const commentsOpen = openCommentId === post.id_str;
               const repostOpen = repostOpenId === post.id_str;
@@ -870,7 +1194,7 @@ export function DynamicFeedView({
               return (
                 <article
                   key={post.id_str}
-                  className="lg-surface break-inside-avoid mb-4 rounded-[24px] p-4.5 space-y-3"
+                  className="lg-surface rounded-[24px] p-4.5 space-y-3 min-w-0"
                 >
                   <div className="flex items-center justify-between gap-2">
                     <button
@@ -1108,8 +1432,23 @@ export function DynamicFeedView({
                   )}
                 </article>
               );
-            })}
-          </div>
+            };
+            return (
+              <>
+                <div className="space-y-4 xl:hidden">
+                  {visiblePosts.map(renderPostCard)}
+                </div>
+                <div className="hidden xl:grid xl:grid-cols-2 gap-4 items-start">
+                  <div className="space-y-4 min-w-0">
+                    {leftColPosts.map(renderPostCard)}
+                  </div>
+                  <div className="space-y-4 min-w-0">
+                    {rightColPosts.map(renderPostCard)}
+                  </div>
+                </div>
+              </>
+            );
+          })()
         )}
 
         {offset && (
@@ -1134,78 +1473,17 @@ export function DynamicFeedView({
         )}
       </section>
 
-      {/* Multi-Photo Lightbox with Prev / Next */}
-      <AnimatePresence>
-        {lightbox && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            onClick={() => setLightbox(null)}
-            className="fixed inset-0 z-50 flex items-center justify-center p-6 cursor-zoom-out"
-            style={{
-              background: "rgba(10, 12, 16, 0.82)",
-              backdropFilter: "blur(14px)",
-            }}
-          >
-            <button
-              onClick={() => setLightbox(null)}
-              className="lg-cinema absolute top-5 right-5 w-10 h-10 rounded-full flex items-center justify-center text-white pressable"
-            >
-              <X size={18} />
-            </button>
-            {lightbox.images.length > 1 && (
-              <>
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setLightbox((lb) =>
-                      lb
-                        ? {
-                            ...lb,
-                            index:
-                              (lb.index - 1 + lb.images.length) %
-                              lb.images.length,
-                          }
-                        : null,
-                    );
-                  }}
-                  className="lg-cinema absolute left-5 top-1/2 -translate-y-1/2 w-10 h-10 rounded-full flex items-center justify-center text-white pressable"
-                >
-                  <ChevronLeft size={20} />
-                </button>
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setLightbox((lb) =>
-                      lb
-                        ? { ...lb, index: (lb.index + 1) % lb.images.length }
-                        : null,
-                    );
-                  }}
-                  className="lg-cinema absolute right-5 top-1/2 -translate-y-1/2 w-10 h-10 rounded-full flex items-center justify-center text-white pressable"
-                >
-                  <ChevronRight size={20} />
-                </button>
-              </>
-            )}
-            <motion.img
-              key={lightbox.images[lightbox.index]}
-              initial={{ scale: 0.94, opacity: 0.6 }}
-              animate={{ scale: 1, opacity: 1 }}
-              src={lightbox.images[lightbox.index]}
-              alt=""
-              onClick={(e) => e.stopPropagation()}
-              className="max-w-[88vw] max-h-[84vh] rounded-2xl object-contain shadow-2xl cursor-default"
-            />
-            {lightbox.images.length > 1 && (
-              <div className="lg-cinema absolute bottom-6 px-3.5 py-1 rounded-full text-[12px] font-mono text-white">
-                {lightbox.index + 1} / {lightbox.images.length}
-              </div>
-            )}
-          </motion.div>
-        )}
-      </AnimatePresence>
+      {/* Root-Mounted Portal Image Lightbox (Supports Long Infographic Scroll + Zoom) */}
+      {lightbox && (
+        <ImageLightbox
+          images={lightbox.images}
+          index={lightbox.index}
+          onChangeIndex={(nextIdx) =>
+            setLightbox((lb) => (lb ? { ...lb, index: nextIdx } : null))
+          }
+          onClose={() => setLightbox(null)}
+        />
+      )}
     </div>
   );
 }

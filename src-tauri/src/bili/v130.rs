@@ -390,19 +390,71 @@ fn find_in_path(exe_name: &str) -> Option<PathBuf> {
     None
 }
 
+#[cfg(target_os = "windows")]
+fn find_in_windows_registry(exe_name: &str) -> Option<PathBuf> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x08000000;
+    let keys = [
+        format!(
+            r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{}",
+            exe_name
+        ),
+        format!(
+            r"HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{}",
+            exe_name
+        ),
+    ];
+    for key in keys {
+        if let Ok(out) = std::process::Command::new("reg")
+            .args(["query", &key, "/ve"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+        {
+            if out.status.success() {
+                let text = String::from_utf8_lossy(&out.stdout);
+                for line in text.lines() {
+                    if let Some(idx) = line.find("REG_") {
+                        let after = &line[idx..];
+                        let val = after
+                            .split_whitespace()
+                            .skip(1)
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                            .trim_matches('"')
+                            .to_string();
+                        let p = PathBuf::from(&val);
+                        if p.is_file() {
+                            return Some(p);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+#[cfg(not(target_os = "windows"))]
+fn find_in_windows_registry(_exe_name: &str) -> Option<PathBuf> {
+    None
+}
+
 pub fn detect_external_players(custom_path: &str) -> ExternalPlayersInfo {
     let mut mpv = find_in_path("mpv.exe")
         .or_else(|| find_in_path("mpvnet.exe"))
+        .or_else(|| find_in_windows_registry("mpv.exe"))
+        .or_else(|| find_in_windows_registry("mpvnet.exe"))
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_default();
 
     if mpv.is_empty() {
-        let mut mpv_candidates: Vec<PathBuf> = vec![
-            PathBuf::from(r"C:\Program Files\mpv\mpv.exe"),
-            PathBuf::from(r"C:\Program Files\mpv.net\mpvnet.exe"),
-            PathBuf::from(r"C:\mpv\mpv.exe"),
-            PathBuf::from(r"D:\mpv\mpv.exe"),
-        ];
+        let mut mpv_candidates: Vec<PathBuf> = Vec::new();
+        for drive in ['C', 'D', 'E', 'F'] {
+            mpv_candidates.push(PathBuf::from(format!(r"{}:\Program Files\mpv\mpv.exe", drive)));
+            mpv_candidates.push(PathBuf::from(format!(r"{}:\Program Files\mpv.net\mpvnet.exe", drive)));
+            mpv_candidates.push(PathBuf::from(format!(r"{}:\mpv\mpv.exe", drive)));
+            mpv_candidates.push(PathBuf::from(format!(r"{}:\Software\mpv\mpv.exe", drive)));
+        }
         if let Some(home) = dirs::home_dir() {
             mpv_candidates.push(home.join(r"scoop\shims\mpv.exe"));
             mpv_candidates.push(home.join(r"scoop\apps\mpv\current\mpv.exe"));
@@ -418,18 +470,32 @@ pub fn detect_external_players(custom_path: &str) -> ExternalPlayersInfo {
 
     let mut pot = find_in_path("PotPlayerMini64.exe")
         .or_else(|| find_in_path("PotPlayer64.exe"))
+        .or_else(|| find_in_windows_registry("PotPlayerMini64.exe"))
+        .or_else(|| find_in_windows_registry("PotPlayer64.exe"))
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_default();
 
     if pot.is_empty() {
-        for c in [
-            r"C:\Program Files\DAUM\PotPlayer\PotPlayerMini64.exe",
-            r"C:\Program Files\DAUM\PotPlayer\PotPlayer64.exe",
-            r"C:\Program Files (x86)\DAUM\PotPlayer\PotPlayerMini.exe",
-            r"D:\Program Files\DAUM\PotPlayer\PotPlayerMini64.exe",
-            r"D:\PotPlayer\PotPlayerMini64.exe",
-        ] {
-            let p = PathBuf::from(c);
+        let mut pot_candidates: Vec<PathBuf> = Vec::new();
+        for drive in ['C', 'D', 'E', 'F'] {
+            pot_candidates.push(PathBuf::from(format!(
+                r"{}:\Program Files\DAUM\PotPlayer\PotPlayerMini64.exe",
+                drive
+            )));
+            pot_candidates.push(PathBuf::from(format!(
+                r"{}:\Program Files\DAUM\PotPlayer\PotPlayer64.exe",
+                drive
+            )));
+            pot_candidates.push(PathBuf::from(format!(
+                r"{}:\Program Files (x86)\DAUM\PotPlayer\PotPlayerMini.exe",
+                drive
+            )));
+            pot_candidates.push(PathBuf::from(format!(
+                r"{}:\PotPlayer\PotPlayerMini64.exe",
+                drive
+            )));
+        }
+        for p in pot_candidates {
             if p.is_file() {
                 pot = p.to_string_lossy().into_owned();
                 break;
@@ -726,10 +792,28 @@ pub async fn download_and_launch_update(
         );
     };
 
-    let candidates: Vec<String> = [primary_url, fallback_url]
-        .into_iter()
-        .filter(|u| u.starts_with("https://") || u.starts_with("http://"))
-        .collect();
+    // Multi-mirror resilient fallback chain (primary -> secondary gh-proxy mirror -> fallback/direct)
+    let mut candidates: Vec<String> = Vec::new();
+    let mut push_url = |u: String| {
+        let trimmed = u.trim().to_string();
+        if (trimmed.starts_with("https://") || trimmed.starts_with("http://"))
+            && !candidates.contains(&trimmed)
+        {
+            candidates.push(trimmed);
+        }
+    };
+    let direct_github = if fallback_url.contains("github.com/") && !fallback_url.contains("ghfast") {
+        fallback_url.clone()
+    } else if primary_url.contains("github.com/") && !primary_url.contains("ghfast") {
+        primary_url.clone()
+    } else {
+        String::new()
+    };
+    push_url(primary_url);
+    if !direct_github.is_empty() {
+        push_url(format!("https://gh-proxy.com/{}", direct_github));
+    }
+    push_url(fallback_url);
     if candidates.is_empty() {
         return Err("没有可用的更新安装包链接".into());
     }

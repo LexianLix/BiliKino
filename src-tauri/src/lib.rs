@@ -5,7 +5,8 @@ use bili::client::{
     AiChapter, BangumiDay, BangumiDetail, BangumiTimelineItem, BiliAiSummary, BiliClient,
     CommentItem, DanmakuItem, DynamicPost, FavFolder, FollowingTag, HistoryPage, HotSearchItem,
     LibraryBundle, LiveBundle, LivePlayInfo, LiveRoomDetail, MessagesBundle, PlayInfo,
-    QrPollStatus, QrSession, ResolvedInput, SponsorSegment, SubtitleCue, UpCollection,
+    QrPollStatus, QrSession, ResolvedInput, SponsorSegment, SubtitleBundle, SubtitleCue,
+    UpCollection,
     UpSearchItem, UpSpaceBundle, UserProfile, VideoCard, VideoDetail, VideoshotData,
 };
 use bili::extras::{
@@ -602,6 +603,23 @@ async fn get_subtitles(
     cid: u64,
 ) -> Result<Vec<SubtitleCue>, String> {
     Ok(state.bili.fetch_subtitles(&bvid, cid).await)
+}
+
+#[tauri::command]
+async fn get_subtitle_bundle(
+    state: State<'_, AppState>,
+    bvid: String,
+    cid: u64,
+) -> Result<SubtitleBundle, String> {
+    Ok(state.bili.fetch_subtitle_bundle(&bvid, cid).await)
+}
+
+#[tauri::command]
+async fn fetch_subtitle_track(
+    state: State<'_, AppState>,
+    url: String,
+) -> Result<Vec<SubtitleCue>, String> {
+    Ok(state.bili.fetch_subtitle_track(&url).await)
 }
 
 #[tauri::command]
@@ -1634,6 +1652,22 @@ pub fn run() {
     let startup_deep_link = Arc::new(StdMutex::new(startup_arg));
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.unminimize();
+                let _ = w.show();
+                let _ = w.set_focus();
+            }
+            if let Some(arg) = args.into_iter().skip(1).find(|a| {
+                let lower = a.to_lowercase();
+                lower.starts_with("bilikino://")
+                    || lower.starts_with("bilibili://")
+                    || lower.contains("bilibili.com")
+                    || lower.starts_with("bv")
+            }) {
+                let _ = app.emit("bilikino-deep-link", arg);
+            }
+        }))
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(move |app, shortcut, event| {
@@ -1821,6 +1855,8 @@ pub fn run() {
             get_comments,
             get_sponsor_segments,
             get_subtitles,
+            get_subtitle_bundle,
+            fetch_subtitle_track,
             generate_ai_digest,
             qr_generate,
             qr_poll,

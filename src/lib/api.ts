@@ -49,6 +49,10 @@ export interface VideoDetail {
   related: VideoCard[];
   tags: string[];
   ugc_season: UgcSeason | null;
+  following?: boolean;
+  liked?: boolean;
+  coined?: boolean;
+  favorited?: boolean;
 }
 
 export interface BangumiTimelineItem {
@@ -170,6 +174,7 @@ export interface LiveRoomDetail {
   attention: number;
   online: number;
   live_time: string;
+  is_following?: boolean;
 }
 
 export interface PublicAccountInfo {
@@ -263,6 +268,44 @@ export interface FollowingTag {
   count: number;
 }
 
+export interface DynamicRichNode {
+  kind:
+    | "text"
+    | "emoji"
+    | "web"
+    | "bv"
+    | "at"
+    | "topic"
+    | "view_picture"
+    | "goods"
+    | "lottery";
+  text: string;
+  jump_url?: string;
+  icon_url?: string;
+  rid?: string;
+  pics?: string[];
+}
+
+export interface DynamicExtraCard {
+  kind:
+    | "common"
+    | "reserve"
+    | "vote"
+    | "ugc"
+    | "goods"
+    | "music"
+    | "medialist"
+    | "courses"
+    | "blocked"
+    | "article";
+  title: string;
+  desc: string;
+  cover?: string;
+  jump_url?: string;
+  bvid?: string;
+  badge?: string;
+}
+
 export interface DynamicPost {
   id_str: string;
   kind: "video" | "draw" | "word" | "forward" | "pgc" | "live" | "article";
@@ -273,6 +316,7 @@ export interface DynamicPost {
   pub_action: string;
   text: string;
   emotes: Record<string, string>;
+  rich_nodes?: DynamicRichNode[];
   images: string[];
   video: VideoCard | null;
   bangumi_season_id: number;
@@ -287,6 +331,8 @@ export interface DynamicPost {
   comment_type: number;
   extra_title: string;
   extra_desc: string;
+  extra_cards?: DynamicExtraCard[];
+  opus_url?: string;
 }
 
 export interface VideoBookmark {
@@ -300,11 +346,19 @@ export interface VideoBookmark {
   created_at: number;
 }
 
+export interface LiveLineOption {
+  name: string;
+  stream_url: string;
+  protocol: "hls" | "flv" | string;
+  host: string;
+}
+
 export interface LivePlayInfo {
   room_id: number;
   stream_url: string;
   current_qn: number;
   qualities: QualityOption[];
+  lines?: LiveLineOption[];
 }
 
 export interface LiveDanmakuEvent {
@@ -644,6 +698,20 @@ export interface SubtitleCue {
   content: string;
 }
 
+export interface SubtitleTrack {
+  id: string;
+  lan: string;
+  lan_doc: string;
+  url: string;
+  is_ai: boolean;
+}
+
+export interface SubtitleBundle {
+  tracks: SubtitleTrack[];
+  active_id: string;
+  cues: SubtitleCue[];
+}
+
 export interface AiChapter {
   time: number;
   label: string;
@@ -721,6 +789,19 @@ export interface UserPreferences {
   danmaku_smart_mask?: boolean;
   preferred_external_player?: "mpv" | "potplayer" | "custom";
   external_player_path?: string;
+  player_volume?: number;
+  player_muted?: boolean;
+  subtitle_font_size?: number;
+  subtitle_bottom_offset?: number;
+  live_danmaku_enabled?: boolean;
+  live_danmaku_opacity?: number;
+  live_danmaku_font_size?: number;
+  live_danmaku_speed?: number;
+  live_danmaku_area?: number;
+  live_danmaku_blocked_words?: string;
+  live_hide_gifts?: boolean;
+  live_low_latency?: boolean;
+  live_default_qn?: number;
 }
 
 export const DEFAULT_PREFS: UserPreferences = {
@@ -744,7 +825,7 @@ export const DEFAULT_PREFS: UserPreferences = {
   danmaku_area: 0.75,
   audio_profile: "normal",
   video_filter: "normal",
-  subtitle_on_video: true,
+  subtitle_on_video: false,
   wallpaper: "none",
   custom_wallpaper: "",
   backdrop_mode: "acrylic",
@@ -790,6 +871,19 @@ export const DEFAULT_PREFS: UserPreferences = {
   danmaku_smart_mask: true,
   preferred_external_player: "mpv",
   external_player_path: "",
+  player_volume: 0.85,
+  player_muted: false,
+  subtitle_font_size: 18,
+  subtitle_bottom_offset: 72,
+  live_danmaku_enabled: true,
+  live_danmaku_opacity: 0.90,
+  live_danmaku_font_size: 18,
+  live_danmaku_speed: 1.0,
+  live_danmaku_area: 0.75,
+  live_danmaku_blocked_words: "",
+  live_hide_gifts: false,
+  live_low_latency: true,
+  live_default_qn: 10000,
 };
 
 export function probeCodecSupport(): { allowAv1: boolean; allowHevc: boolean } {
@@ -1266,4 +1360,8 @@ export const api = {
       primaryUrl,
       fallbackUrl: fallbackUrl ?? null,
     }),
+  getSubtitleBundle: (bvid: string, cid: number) =>
+    invoke<SubtitleBundle>("get_subtitle_bundle", { bvid, cid }),
+  fetchSubtitleTrack: (url: string) =>
+    invoke<SubtitleCue[]>("fetch_subtitle_track", { url }),
 };

@@ -14,6 +14,7 @@ interface ExternalPlayerMenuProps {
   playInfo: PlayInfo | null;
   danmaku: DanmakuItem[];
   currentTime: number;
+  variant?: "popover" | "inline-items";
   onLaunched?: () => void;
 }
 
@@ -22,6 +23,7 @@ export const ExternalPlayerMenu = memo(function ExternalPlayerMenu({
   playInfo,
   danmaku,
   currentTime,
+  variant = "popover",
   onLaunched,
 }: ExternalPlayerMenuProps) {
   const [open, setOpen] = useState(false);
@@ -29,12 +31,12 @@ export const ExternalPlayerMenu = memo(function ExternalPlayerMenu({
   const [launching, setLaunching] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!open || detected) return;
+    if ((variant !== "inline-items" && !open) || detected) return;
     api
       .getExternalPlayers()
       .then(setDetected)
       .catch(() => {});
-  }, [open, detected]);
+  }, [variant, open, detected]);
 
   const handleLaunch = async (kind: "mpv" | "potplayer" | "custom") => {
     if (!playInfo) {
@@ -69,6 +71,76 @@ export const ExternalPlayerMenu = memo(function ExternalPlayerMenu({
       setLaunching(null);
     }
   };
+
+  if (variant === "inline-items") {
+    return (
+      <div className="space-y-0.5">
+        <div
+          className="px-2.5 pt-1 pb-0.5 text-[10.5px] font-semibold"
+          style={{ color: "var(--fg-muted)" }}
+        >
+          外置满血播放（带代理流 + 弹幕）
+        </div>
+        <button
+          type="button"
+          disabled={launching !== null}
+          onClick={() => void handleLaunch("mpv")}
+          className="w-full h-8 px-2.5 rounded-xl flex items-center justify-between gap-2 hover:bg-[var(--surface-hover)] pressable text-[12px]"
+        >
+          <span className="flex items-center gap-2">
+            <MonitorPlay size={13.5} style={{ color: "var(--brand)" }} />
+            <span>用 mpv 打开</span>
+          </span>
+          <span
+            className="text-[10px] px-1.5 py-0.5 rounded-full"
+            style={{
+              background: detected?.mpv_path
+                ? "rgba(52, 211, 153, 0.2)"
+                : "var(--input-bg)",
+              color: detected?.mpv_path ? "#34d399" : "var(--fg-muted)",
+            }}
+          >
+            {detected?.mpv_path ? "已检测" : "自动"}
+          </span>
+        </button>
+        <button
+          type="button"
+          disabled={launching !== null}
+          onClick={() => void handleLaunch("potplayer")}
+          className="w-full h-8 px-2.5 rounded-xl flex items-center justify-between gap-2 hover:bg-[var(--surface-hover)] pressable text-[12px]"
+        >
+          <span className="flex items-center gap-2">
+            <MonitorPlay size={13.5} />
+            <span>用 PotPlayer 打开</span>
+          </span>
+          <span
+            className="text-[10px] px-1.5 py-0.5 rounded-full"
+            style={{
+              background: detected?.potplayer_path
+                ? "rgba(52, 211, 153, 0.2)"
+                : "var(--input-bg)",
+              color: detected?.potplayer_path ? "#34d399" : "var(--fg-muted)",
+            }}
+          >
+            {detected?.potplayer_path ? "已检测" : "自动"}
+          </span>
+        </button>
+        {detected?.custom_path && (
+          <button
+            type="button"
+            disabled={launching !== null}
+            onClick={() => void handleLaunch("custom")}
+            className="w-full h-8 px-2.5 rounded-xl flex items-center justify-between gap-2 hover:bg-[var(--surface-hover)] pressable text-[12px]"
+          >
+            <span className="flex items-center gap-2">
+              <ExternalLink size={13} style={{ color: "var(--brand)" }} />
+              <span>自定义播放器</span>
+            </span>
+          </button>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div className="relative">

@@ -77,8 +77,36 @@ export function MusicRoomView({
   const track = queue[currentIdx] ?? null;
   const [curTime, setCurTime] = useState(0);
   const [dur, setDur] = useState(0);
-  const [vol, setVol] = useState(0.9);
-  const [muted, setMuted] = useState(false);
+  const [vol, setVol] = useState(() =>
+    typeof prefs.player_volume === "number"
+      ? Math.max(0, Math.min(1, prefs.player_volume))
+      : 0.85,
+  );
+  const [muted, setMuted] = useState(() => Boolean(prefs.player_muted));
+  const volSaveRef = useRef<number | null>(null);
+  const persistVol = (nv: number, nm: boolean) => {
+    if (volSaveRef.current) window.clearTimeout(volSaveRef.current);
+    volSaveRef.current = window.setTimeout(() => {
+      onUpdatePrefs({
+        player_volume: +Math.max(0, Math.min(1, nv)).toFixed(2),
+        player_muted: nm,
+      });
+    }, 180);
+  };
+  useEffect(() => {
+    if (typeof prefs.player_volume === "number") {
+      setVol(Math.max(0, Math.min(1, prefs.player_volume)));
+    }
+    if (typeof prefs.player_muted === "boolean") {
+      setMuted(prefs.player_muted);
+    }
+  }, [prefs.player_volume, prefs.player_muted]);
+  useEffect(
+    () => () => {
+      if (volSaveRef.current) window.clearTimeout(volSaveRef.current);
+    },
+    [],
+  );
   const [rightTab, setRightTab] = useState<"lyrics" | "queue" | "eq">("queue");
   const [lyrics, setLyrics] = useState<SubtitleCue[]>([]);
   const activeLyricRef = useRef<HTMLButtonElement | null>(null);
@@ -315,7 +343,11 @@ export function MusicRoomView({
               <div className="lg-cinema rounded-full px-4 py-2 flex flex-wrap items-center justify-center gap-3 text-[11.5px]">
                 <div className="flex items-center gap-1.5">
                   <button
-                    onClick={() => setMuted((m) => !m)}
+                    onClick={() => {
+                      const next = !muted;
+                      setMuted(next);
+                      persistVol(vol, next);
+                    }}
                     className="hover:text-white text-white/80"
                   >
                     {muted || vol === 0 ? (
@@ -331,8 +363,11 @@ export function MusicRoomView({
                     step={0.02}
                     value={muted ? 0 : vol}
                     onChange={(e) => {
-                      setVol(Number(e.target.value));
-                      setMuted(false);
+                      const nv = Number(e.target.value);
+                      setVol(nv);
+                      const nm = nv <= 0;
+                      if (nv > 0) setMuted(false);
+                      persistVol(nv, nm);
                     }}
                     className="kino-slider w-20"
                   />

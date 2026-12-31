@@ -29,6 +29,13 @@ import {
   Circle,
   Square as StopSquare,
   History,
+  SlidersHorizontal,
+  FlipHorizontal2,
+  Activity,
+  Headphones,
+  Timer,
+  Radio as RadioIcon,
+  Wand2,
 } from "lucide-react";
 import { toast } from "sonner";
 import {
@@ -39,6 +46,8 @@ import {
   type LiveRecordTickEvent,
   type LiveRoom,
   type LiveRoomDetail,
+  type UserPreferences,
+  type VideoFilter,
 } from "../lib/api";
 import { formatCount } from "../lib/format";
 import { HorizontalRail } from "./HorizontalRail";
@@ -442,11 +451,15 @@ interface FloatingBullet {
  */
 export function LiveTheaterOverlay({
   room,
+  prefs,
+  onUpdatePrefs,
   onOpenUpSpace,
   onRequireLogin,
   onClose,
 }: {
   room: LiveRoom;
+  prefs?: UserPreferences;
+  onUpdatePrefs?: (patch: Partial<UserPreferences>) => void;
   onOpenUpSpace: (mid: number, fallbackName?: string) => void;
   onRequireLogin?: () => void;
   onClose: () => void;
@@ -454,18 +467,68 @@ export function LiveTheaterOverlay({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const hlsRef = useRef<HlsType | null>(null);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
-  const laneFreeAtRef = useRef<number[]>(new Array(8).fill(0));
+  const laneFreeAtRef = useRef<number[]>(new Array(18).fill(0));
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const gainNodeRef = useRef<GainNode | null>(null);
+  const volTimerRef = useRef<number | null>(null);
 
   const [playInfo, setPlayInfo] = useState<LivePlayInfo | null>(null);
+  const [selectedLineIdx, setSelectedLineIdx] = useState(0);
   const [roomDetail, setRoomDetail] = useState<LiveRoomDetail | null>(null);
-  const [requestedQn, setRequestedQn] = useState<number>(10000);
+  const [requestedQn, setRequestedQn] = useState<number>(
+    () => prefs?.live_default_qn ?? 10000,
+  );
+  const [specialCare, setSpecialCare] = useState(false);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState<string | null>(null);
   const [playing, setPlaying] = useState(true);
-  const [muted, setMuted] = useState(false);
-  const [showOverlayDm, setShowOverlayDm] = useState(true);
-  const [pureChat, setPureChat] = useState(false);
-  const [dmOpacity, setDmOpacity] = useState(0.88);
+  const [volume, setVolume] = useState<number>(() =>
+    typeof prefs?.player_volume === "number"
+      ? Math.max(0, Math.min(1, prefs.player_volume))
+      : 0.85,
+  );
+  const [muted, setMuted] = useState<boolean>(() => Boolean(prefs?.player_muted));
+  const [volumeBoost, setVolumeBoost] = useState<number>(1);
+  const [showOverlayDm, setShowOverlayDm] = useState<boolean>(
+    () => prefs?.live_danmaku_enabled !== false,
+  );
+  const [pureChat, setPureChat] = useState<boolean>(() =>
+    Boolean(prefs?.live_hide_gifts),
+  );
+  const [dmOpacity, setDmOpacity] = useState<number>(
+    () => prefs?.live_danmaku_opacity ?? 0.9,
+  );
+  const [dmFontSize, setDmFontSize] = useState<number>(
+    () => prefs?.live_danmaku_font_size ?? 18,
+  );
+  const [dmSpeed, setDmSpeed] = useState<number>(
+    () => prefs?.live_danmaku_speed ?? 1.0,
+  );
+  const [dmArea, setDmArea] = useState<number>(
+    () => prefs?.live_danmaku_area ?? 0.75,
+  );
+  const [dmBlockedWords, setDmBlockedWords] = useState<string>(
+    () => prefs?.live_danmaku_blocked_words ?? "",
+  );
+  const [dmWordDraft, setDmWordDraft] = useState("");
+  const [lowLatency, setLowLatency] = useState<boolean>(
+    () => prefs?.live_low_latency !== false,
+  );
+  const [aspectMode, setAspectMode] = useState<"contain" | "cover" | "fill">(
+    "contain",
+  );
+  const [mirrorX, setMirrorX] = useState(false);
+  const [rotateDeg, setRotateDeg] = useState(0);
+  const [videoFilter, setVideoFilter] = useState<VideoFilter>("normal");
+  const [audioOnly, setAudioOnly] = useState(false);
+  const [showStats, setShowStats] = useState(false);
+  const [sleepMinutes, setSleepMinutes] = useState<number>(0);
+  const [sleepLeftSec, setSleepLeftSec] = useState<number>(0);
+  const [livePopover, setLivePopover] = useState<
+    "danmaku" | "quality" | "settings" | null
+  >(null);
+  const [statsSnap, setStatsSnap] = useState({ res: "", buf: 0, host: "", proto: "" });
+
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [followed, setFollowed] = useState(room.is_following);
   const [reloadKey, setReloadKey] = useState(0);
@@ -478,6 +541,116 @@ export function LiveTheaterOverlay({
   const [bullets, setBullets] = useState<FloatingBullet[]>([]);
   const [chatInput, setChatInput] = useState("");
   const [sending, setSending] = useState(false);
+
+  // Refs for live danmaku listener to read latest filters without reconnecting WS
+  const dmConfigRef = useRef({
+    area: dmArea,
+    speed: dmSpeed,
+    blockedWords: dmBlockedWords,
+  });
+  dmConfigRef.current = {
+    area: dmArea,
+    speed: dmSpeed,
+    blockedWords: dmBlockedWords,
+  };
+
+  const persistLiveVolume = useCallback(
+    (nextVol: number, nextMuted: boolean) => {
+      if (!onUpdatePrefs) return;
+      if (volTimerRef.current) window.clearTimeout(volTimerRef.current);
+      volTimerRef.current = window.setTimeout(() => {
+        onUpdatePrefs({
+          player_volume: +Math.max(0, Math.min(1, nextVol)).toFixed(2),
+          player_muted: nextMuted,
+        });
+      }, 180);
+    },
+    [onUpdatePrefs],
+  );
+
+  // Apply volume + mute + WebAudio Gain boost (100%..300%)
+  useEffect(() => {
+    const el = videoRef.current;
+    if (!el) return;
+    el.volume = muted ? 0 : volume;
+    el.muted = muted;
+  }, [volume, muted]);
+
+  useEffect(() => {
+    const el = videoRef.current;
+    if (!el) return;
+    if (volumeBoost <= 1.01) {
+      if (gainNodeRef.current) gainNodeRef.current.gain.value = 1;
+      return;
+    }
+    try {
+      if (!audioCtxRef.current) {
+        const ctx = new AudioContext();
+        const src = ctx.createMediaElementSource(el);
+        const gain = ctx.createGain();
+        src.connect(gain);
+        gain.connect(ctx.destination);
+        audioCtxRef.current = ctx;
+        gainNodeRef.current = gain;
+      }
+      if (audioCtxRef.current.state === "suspended") {
+        audioCtxRef.current.resume().catch(() => {});
+      }
+      if (gainNodeRef.current) {
+        gainNodeRef.current.gain.value = volumeBoost;
+      }
+    } catch {
+      // ignore if cross-origin media source already bound
+    }
+  }, [volumeBoost]);
+
+  useEffect(() => {
+    return () => {
+      if (volTimerRef.current) window.clearTimeout(volTimerRef.current);
+      audioCtxRef.current?.close().catch(() => {});
+    };
+  }, []);
+
+  // Sleep timer countdown
+  useEffect(() => {
+    if (sleepMinutes <= 0) {
+      setSleepLeftSec(0);
+      return;
+    }
+    setSleepLeftSec(sleepMinutes * 60);
+    const id = window.setInterval(() => {
+      setSleepLeftSec((s) => {
+        if (s <= 1) {
+          window.clearInterval(id);
+          toast.info("助眠定时已到，已自动退出直播间");
+          onClose();
+          return 0;
+        }
+        return s - 1;
+      });
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [sleepMinutes, onClose]);
+
+  // Live stream stats sampler when Stats overlay is enabled
+  useEffect(() => {
+    if (!showStats) return;
+    const id = window.setInterval(() => {
+      const el = videoRef.current;
+      const curLine = playInfo?.lines?.[selectedLineIdx];
+      let buf = 0;
+      if (el && el.buffered.length > 0) {
+        buf = Math.max(0, el.buffered.end(el.buffered.length - 1) - el.currentTime);
+      }
+      setStatsSnap({
+        res: el && el.videoWidth ? `${el.videoWidth}×${el.videoHeight}` : "加载中",
+        buf,
+        host: curLine?.host || "default",
+        proto: (curLine?.protocol || "hls").toUpperCase(),
+      });
+    }, 900);
+    return () => window.clearInterval(id);
+  }, [showStats, playInfo, selectedLineIdx]);
 
   // v1.2.0 Lossless Live Recorder + 30s Time-Shift Replay Buffer
   const [recording, setRecording] = useState(false);
@@ -602,58 +775,101 @@ export function LiveTheaterOverlay({
     }
   };
 
-  // Fetch live room announcement / bio
+  // Fetch live room announcement / bio + true cloud follow status + special care bell status
   useEffect(() => {
     let alive = true;
     api
       .getLiveRoomDetail(room.room_id)
-      .then((d) => alive && setRoomDetail(d))
+      .then((d) => {
+        if (!alive) return;
+        setRoomDetail(d);
+        if (typeof d.is_following === "boolean") {
+          setFollowed(d.is_following || room.is_following);
+        }
+      })
       .catch(() => {});
+    if (room.uid > 0) {
+      api
+        .getSpecialCareUps()
+        .then((list) => {
+          if (alive) setSpecialCare(list.some((u) => u.mid === room.uid));
+        })
+        .catch(() => {});
+    }
     return () => {
       alive = false;
     };
-  }, [room.room_id]);
+  }, [room.room_id, room.uid, room.is_following]);
 
-  // Connect live HLS stream with quality switching (dynamic hls.js import for tiny initial bundle!)
+  // Fetch live room play info when room or quality changes
   useEffect(() => {
     let alive = true;
     setLoading(true);
     setErr(null);
+    setSelectedLineIdx(0);
+    api
+      .getLivePlayInfo(room.room_id, requestedQn)
+      .then((info) => {
+        if (!alive) return;
+        setPlayInfo(info);
+      })
+      .catch((e) => {
+        if (alive) {
+          setErr(String(e));
+          setLoading(false);
+        }
+      });
+    return () => {
+      alive = false;
+    };
+  }, [room.room_id, requestedQn, reloadKey]);
+
+  // Attach chosen CDN line stream to HLS/video element cleanly
+  useEffect(() => {
+    if (!playInfo || !videoRef.current) return;
+    let alive = true;
+    setLoading(true);
+    setErr(null);
+
+    const activeLine = playInfo.lines?.[selectedLineIdx];
+    const targetUrl = activeLine?.stream_url || playInfo.stream_url;
+    const el = videoRef.current;
 
     (async () => {
       try {
-        const [info, hlsMod] = await Promise.all([
-          api.getLivePlayInfo(room.room_id, requestedQn),
-          import("hls.js"),
-        ]);
+        const hlsMod = await import("hls.js");
         const Hls = hlsMod.default;
-        if (!alive || !videoRef.current) return;
-        setPlayInfo(info);
-        const el = videoRef.current;
+        if (!alive) return;
 
         if (hlsRef.current) {
           hlsRef.current.destroy();
           hlsRef.current = null;
         }
 
-        if (info.stream_url.includes("/hls?") && Hls.isSupported()) {
-          const hls = new Hls({ lowLatencyMode: true });
-          hls.loadSource(info.stream_url);
+        if (targetUrl.includes("/hls?") && Hls.isSupported()) {
+          const hls = new Hls({
+            lowLatencyMode: lowLatency,
+            liveSyncDurationCount: lowLatency ? 2 : 4,
+            maxBufferLength: lowLatency ? 12 : 30,
+          });
+          hls.loadSource(targetUrl);
           hls.attachMedia(el);
           hls.on(Hls.Events.MANIFEST_PARSED, () => {
             if (!alive) return;
             setLoading(false);
+            el.volume = muted ? 0 : volume;
             el.play().catch(() => {});
           });
           hls.on(Hls.Events.ERROR, (_ev, data) => {
             if (data.fatal && alive) {
-              setErr("直播流连接中断，请点击刷新重试");
+              setErr("当前线路连接中断，可切换备用线路或点击刷新重试");
               setLoading(false);
             }
           });
           hlsRef.current = hls;
         } else {
-          el.src = info.stream_url;
+          el.src = targetUrl;
+          el.volume = muted ? 0 : volume;
           el.play().catch(() => {});
           setLoading(false);
         }
@@ -672,7 +888,8 @@ export function LiveTheaterOverlay({
         hlsRef.current = null;
       }
     };
-  }, [room.room_id, requestedQn, reloadKey]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [playInfo, selectedLineIdx, lowLatency]);
 
   // Connect Rust WebSocket Live Danmaku with Strict Single-Line Non-Overlapping Lanes
   useEffect(() => {
@@ -692,22 +909,38 @@ export function LiveTheaterOverlay({
       setChatLog((prev) => [...prev.slice(-140), { ...ev, _id: id }]);
 
       if (ev.kind === "chat" || ev.kind === "superchat") {
+        const cfg = dmConfigRef.current;
+        const blocks = cfg.blockedWords
+          .split(/[,，\n]+/)
+          .map((s) => s.trim().toLowerCase())
+          .filter(Boolean);
+        if (blocks.length > 0) {
+          const lower = ev.text.toLowerCase();
+          if (blocks.some((k) => lower.includes(k))) return;
+        }
+
         const now = performance.now();
+        const maxLanes = Math.max(
+          2,
+          Math.min(16, Math.round(14 * Math.max(0.25, Math.min(1, cfg.area)))),
+        );
         const lanes = laneFreeAtRef.current;
         let chosen = -1;
-        for (let i = 0; i < lanes.length; i++) {
+        for (let i = 0; i < maxLanes; i++) {
           if (now >= lanes[i]) {
             chosen = i;
             break;
           }
         }
         if (chosen !== -1) {
-          // Reserve lane based on text length so bullets NEVER overlap or wrap!
           const text = ev.kind === "superchat" ? `★ ${ev.text}` : ev.text;
-          const reserveMs = 1500 + Math.min(text.length, 32) * 85;
+          const durMs = Math.round(7600 / Math.max(0.5, cfg.speed));
+          const reserveMs = Math.round(
+            (1450 + Math.min(text.length, 32) * 80) / Math.max(0.5, cfg.speed),
+          );
           lanes[chosen] = now + reserveMs;
           setBullets((prev) => [
-            ...prev.slice(-20),
+            ...prev.slice(-28),
             {
               id,
               text,
@@ -717,7 +950,7 @@ export function LiveTheaterOverlay({
           ]);
           window.setTimeout(() => {
             setBullets((prev) => prev.filter((b) => b.id !== id));
-          }, 7600);
+          }, durMs + 250);
         }
       }
     }).then((fn) => {
@@ -764,22 +997,46 @@ export function LiveTheaterOverlay({
         e.preventDefault();
         togglePlay();
       } else if (e.key === "Escape") {
-        if (isFullscreen) toggleFullscreen();
+        if (livePopover) setLivePopover(null);
+        else if (isFullscreen) toggleFullscreen();
         else onClose();
       } else if (e.key.toLowerCase() === "f") {
         e.preventDefault();
         toggleFullscreen();
       } else if (e.key.toLowerCase() === "m") {
         e.preventDefault();
-        setMuted((m) => !m);
+        setMuted((m) => {
+          const next = !m;
+          persistLiveVolume(volume, next);
+          return next;
+        });
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        setMuted(false);
+        setVolume((v) => {
+          const nv = Math.min(1, +(v + 0.08).toFixed(2));
+          persistLiveVolume(nv, false);
+          return nv;
+        });
+      } else if (e.key === "ArrowDown") {
+        e.preventDefault();
+        setVolume((v) => {
+          const nv = Math.max(0, +(v - 0.08).toFixed(2));
+          persistLiveVolume(nv, muted);
+          return nv;
+        });
       } else if (e.key.toLowerCase() === "d") {
         e.preventDefault();
-        setShowOverlayDm((s) => !s);
+        setShowOverlayDm((s) => {
+          const next = !s;
+          onUpdatePrefs?.({ live_danmaku_enabled: next });
+          return next;
+        });
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [isFullscreen, togglePlay, toggleFullscreen, onClose]);
+  }, [isFullscreen, livePopover, togglePlay, toggleFullscreen, onClose, volume, muted, persistLiveVolume, onUpdatePrefs]);
 
   const handleToggleFollow = async () => {
     if (!room.uid) return;
@@ -959,6 +1216,7 @@ export function LiveTheaterOverlay({
                         room.uname || `主播 ${room.uid}`,
                         room.face || "",
                       );
+                      setSpecialCare(next);
                       toast.success(
                         next
                           ? `已开启「${room.uname}」开播桌面推送`
@@ -968,11 +1226,19 @@ export function LiveTheaterOverlay({
                       toast.error(String(e));
                     }
                   }}
-                  title="特别关心（开播时弹 Windows 桌面通知）"
-                  className="lg-surface w-9 h-9 rounded-full flex items-center justify-center pressable"
-                  style={{ color: "var(--accent-ink)" }}
+                  title={
+                    specialCare
+                      ? "已开启特别关心（点击取消）"
+                      : "开启特别关心（开播时弹 Windows 桌面通知）"
+                  }
+                  className={`w-9 h-9 rounded-full flex items-center justify-center pressable ${
+                    specialCare ? "lg-accent-btn" : "lg-surface"
+                  }`}
+                  style={{
+                    color: specialCare ? "var(--accent)" : "var(--fg-secondary)",
+                  }}
                 >
-                  <BellRing size={14} />
+                  <BellRing size={14} fill={specialCare ? "currentColor" : "none"} />
                 </button>
               )}
               {room.uid > 0 && (
@@ -1019,29 +1285,96 @@ export function LiveTheaterOverlay({
               ref={videoRef}
               muted={muted}
               playsInline
-              onClick={togglePlay}
+              onClick={() => {
+                if (livePopover) setLivePopover(null);
+                else togglePlay();
+              }}
               onPlay={() => setPlaying(true)}
               onPause={() => setPlaying(false)}
               onDoubleClick={toggleFullscreen}
-              className="w-full h-full object-contain bg-black cursor-pointer"
+              className={`w-full h-full bg-black cursor-pointer vf-${videoFilter} ${
+                aspectMode === "cover"
+                  ? "object-cover"
+                  : aspectMode === "fill"
+                    ? "object-fill"
+                    : "object-contain"
+              } ${audioOnly ? "opacity-0" : "opacity-100"}`}
+              style={{
+                transform: `${mirrorX ? "scaleX(-1) " : ""}${rotateDeg ? `rotate(${rotateDeg}deg)` : ""}`,
+              }}
             />
 
-            {/* Strict Single-Line Non-Overlapping Real-Time Live Danmaku Overlay */}
-            {showOverlayDm && (
+            {/* Audio-Only Live Companion Backdrop */}
+            {audioOnly && (
               <div
-                className="pointer-events-none absolute inset-x-0 top-5 bottom-24 overflow-hidden z-10"
+                onClick={togglePlay}
+                className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 cursor-pointer"
+                style={{
+                  background:
+                    "radial-gradient(circle at center, rgba(30,41,59,0.92), rgba(9,11,16,0.98))",
+                }}
+              >
+                {room.face && (
+                  <img
+                    src={room.face}
+                    alt=""
+                    className={`w-24 h-24 rounded-full object-cover ring-2 ring-white/30 shadow-2xl ${
+                      playing ? "animate-pulse" : "opacity-70"
+                    }`}
+                  />
+                )}
+                <div className="text-white text-[14px] font-semibold">
+                  直播仅听音频模式 · {room.uname}
+                </div>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setAudioOnly(false);
+                  }}
+                  className="px-3.5 py-1.5 rounded-full bg-white/15 hover:bg-white/25 text-white text-[12px] pressable"
+                >
+                  恢复直播画面
+                </button>
+              </div>
+            )}
+
+            {/* Live Stream Stats for Nerds */}
+            {showStats && (
+              <div className="pointer-events-none absolute top-3 left-3 z-25 lg-cinema-drawer rounded-xl px-3 py-2 text-[11px] font-mono text-white/90 space-y-0.5">
+                <div>画质: {currentQnLabel} · {statsSnap.res}</div>
+                <div>协议: {statsSnap.proto} · 缓冲: {statsSnap.buf.toFixed(1)}s</div>
+                <div>延迟模式: {lowLatency ? "低延迟" : "高流畅"} · 增益: {Math.round(volumeBoost * 100)}%</div>
+                <div className="truncate max-w-[260px]">节点: {statsSnap.host}</div>
+              </div>
+            )}
+
+            {/* Sleep Timer Badge */}
+            {sleepLeftSec > 0 && (
+              <div className="pointer-events-none absolute top-3 right-3 z-25">
+                <span className="lg-cinema px-2.5 py-1 rounded-full text-[11px] font-mono text-[#7cdbff]">
+                  定时退出 {Math.floor(sleepLeftSec / 60)}:{String(sleepLeftSec % 60).padStart(2, "0")}
+                </span>
+              </div>
+            )}
+
+            {/* Strict Single-Line Non-Overlapping Real-Time Live Danmaku Overlay */}
+            {showOverlayDm && !audioOnly && (
+              <div
+                className="pointer-events-none absolute inset-x-0 top-5 bottom-20 overflow-hidden z-10"
                 style={{ opacity: dmOpacity }}
               >
                 {bullets.map((b) => (
                   <div
                     key={b.id}
-                    className="absolute whitespace-nowrap font-semibold text-[18px] leading-none"
+                    className="absolute whitespace-nowrap font-semibold leading-none"
                     style={{
-                      top: `${b.lane * 34}px`,
+                      top: `${b.lane * Math.round(dmFontSize * 1.65)}px`,
+                      fontSize: `${dmFontSize}px`,
                       color: b.color,
                       textShadow:
                         "0 1px 3px rgba(0,0,0,0.92), 0 0 2px rgba(0,0,0,0.9)",
-                      animation: "liveDmScroll 7.5s linear forwards",
+                      animation: `liveDmScroll ${(7.5 / Math.max(0.5, dmSpeed)).toFixed(2)}s linear forwards`,
                     }}
                   >
                     {b.text}
@@ -1071,8 +1404,506 @@ export function LiveTheaterOverlay({
               </div>
             )}
 
-            {/* Floating Smoked Liquid Glass Live Control Bar (Includes Fullscreen Danmaku Input!) */}
-            <div className="absolute inset-x-3 bottom-3 z-30 opacity-100 lg:opacity-0 lg:group-hover:opacity-100 transition-opacity duration-200">
+            {/* Floating Smoked Liquid Glass Live Control Bar + Full Settings Drawers */}
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className={`absolute inset-x-3 bottom-3 z-30 transition-opacity duration-200 ${
+                livePopover
+                  ? "opacity-100"
+                  : "opacity-100 lg:opacity-0 lg:group-hover:opacity-100"
+              }`}
+            >
+              {/* Live Danmaku Settings Drawer */}
+              {livePopover === "danmaku" && (
+                <div
+                  className={`lg-cinema-drawer absolute left-2 bottom-[calc(100%+10px)] w-[304px] overflow-y-auto kino-scroll rounded-[18px] p-3.5 space-y-2.5 text-[12px] z-50 ${
+                    isFullscreen ? "max-h-[min(460px,68vh)]" : "max-h-[min(330px,54vh)]"
+                  }`}
+                >
+                  <div className="flex items-center justify-between font-medium">
+                    <span>直播弹幕设置</span>
+                    <button
+                      onClick={() => {
+                        const next = !showOverlayDm;
+                        setShowOverlayDm(next);
+                        onUpdatePrefs?.({ live_danmaku_enabled: next });
+                      }}
+                      className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold pressable"
+                      style={{
+                        background: showOverlayDm
+                          ? "var(--brand)"
+                          : "rgba(255,255,255,0.16)",
+                      }}
+                    >
+                      {showOverlayDm ? "已开启" : "已关闭"}
+                    </button>
+                  </div>
+
+                  <button
+                    onClick={() => {
+                      const next = !pureChat;
+                      setPureChat(next);
+                      onUpdatePrefs?.({ live_hide_gifts: next });
+                    }}
+                    className="w-full h-7.5 px-2.5 rounded-xl flex items-center justify-between text-[11.5px] pressable"
+                    style={{
+                      background: pureChat
+                        ? "rgba(0, 174, 236, 0.28)"
+                        : "rgba(255,255,255,0.08)",
+                      color: pureChat ? "#7cdbff" : "rgba(255,255,255,0.82)",
+                    }}
+                  >
+                    <span>纯净模式（过滤礼物刷屏）</span>
+                    <span>{pureChat ? "开" : "关"}</span>
+                  </button>
+
+                  <label className="block space-y-1">
+                    <div className="flex justify-between text-white/75 tabular">
+                      <span>不透明度</span>
+                      <span>{Math.round(dmOpacity * 100)}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.25}
+                      max={1}
+                      step={0.05}
+                      value={dmOpacity}
+                      onChange={(e) => {
+                        const v = Number(e.target.value);
+                        setDmOpacity(v);
+                        onUpdatePrefs?.({ live_danmaku_opacity: v });
+                      }}
+                      className="kino-slider w-full"
+                    />
+                  </label>
+
+                  <label className="block space-y-1">
+                    <div className="flex justify-between text-white/75 tabular">
+                      <span>弹幕字号</span>
+                      <span>{dmFontSize}px</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={14}
+                      max={28}
+                      step={1}
+                      value={dmFontSize}
+                      onChange={(e) => {
+                        const v = Number(e.target.value);
+                        setDmFontSize(v);
+                        onUpdatePrefs?.({ live_danmaku_font_size: v });
+                      }}
+                      className="kino-slider w-full"
+                    />
+                  </label>
+
+                  <label className="block space-y-1">
+                    <div className="flex justify-between text-white/75 tabular">
+                      <span>滚动速度</span>
+                      <span>{dmSpeed.toFixed(1)}×</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.6}
+                      max={1.6}
+                      step={0.1}
+                      value={dmSpeed}
+                      onChange={(e) => {
+                        const v = Number(e.target.value);
+                        setDmSpeed(v);
+                        onUpdatePrefs?.({ live_danmaku_speed: v });
+                      }}
+                      className="kino-slider w-full"
+                    />
+                  </label>
+
+                  <div className="space-y-1">
+                    <div className="text-white/75">显示区域</div>
+                    <div className="grid grid-cols-4 gap-1 text-[11px]">
+                      {(
+                        [
+                          [0.25, "1/4屏"],
+                          [0.5, "半屏"],
+                          [0.75, "3/4屏"],
+                          [1.0, "满屏"],
+                        ] as [number, string][]
+                      ).map(([ratio, label]) => {
+                        const active = Math.abs(dmArea - ratio) < 0.05;
+                        return (
+                          <button
+                            key={ratio}
+                            onClick={() => {
+                              setDmArea(ratio);
+                              onUpdatePrefs?.({ live_danmaku_area: ratio });
+                            }}
+                            className="h-6.5 rounded-lg pressable"
+                            style={{
+                              background: active
+                                ? "rgba(0, 174, 236, 0.34)"
+                                : "rgba(255,255,255,0.10)",
+                              color: active ? "#7cdbff" : "rgba(255,255,255,0.82)",
+                            }}
+                          >
+                            {label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5 pt-1.5 border-t border-white/12">
+                    <div className="text-white/75">直播关键词屏蔽</div>
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        const w = dmWordDraft.trim();
+                        if (!w) return;
+                        const list = dmBlockedWords
+                          .split(/[,，\n]+/)
+                          .map((s) => s.trim())
+                          .filter(Boolean);
+                        if (!list.includes(w)) {
+                          const next = [...list, w].join(", ");
+                          setDmBlockedWords(next);
+                          onUpdatePrefs?.({ live_danmaku_blocked_words: next });
+                        }
+                        setDmWordDraft("");
+                      }}
+                      className="flex items-center gap-1.5"
+                    >
+                      <input
+                        value={dmWordDraft}
+                        onChange={(e) => setDmWordDraft(e.target.value)}
+                        placeholder="输入屏蔽词后回车…"
+                        className="flex-1 h-7 px-2.5 rounded-lg bg-white/12 text-white placeholder:text-white/45 outline-none text-[11.5px] min-w-0"
+                      />
+                      <button
+                        type="submit"
+                        className="h-7 px-2.5 rounded-lg bg-white/18 hover:bg-white/28 text-[11px] font-medium shrink-0 pressable"
+                      >
+                        添加
+                      </button>
+                    </form>
+                    {Boolean(dmBlockedWords.trim()) && (
+                      <div className="flex flex-wrap gap-1 max-h-14 overflow-y-auto kino-scroll">
+                        {dmBlockedWords
+                          .split(/[,，\n]+/)
+                          .map((s) => s.trim())
+                          .filter(Boolean)
+                          .map((word) => (
+                            <span
+                              key={word}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/14 text-[10.5px] text-white/90"
+                            >
+                              <span>{word}</span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const next = dmBlockedWords
+                                    .split(/[,，\n]+/)
+                                    .map((s) => s.trim())
+                                    .filter((x) => x && x !== word)
+                                    .join(", ");
+                                  setDmBlockedWords(next);
+                                  onUpdatePrefs?.({
+                                    live_danmaku_blocked_words: next,
+                                  });
+                                }}
+                                className="hover:text-rose-400"
+                              >
+                                ×
+                              </button>
+                            </span>
+                          ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* Live Quality + Multi-CDN Line Switcher Drawer */}
+              {livePopover === "quality" && playInfo && (
+                <div
+                  className={`lg-cinema-drawer absolute right-14 bottom-[calc(100%+10px)] w-64 overflow-y-auto kino-scroll rounded-[18px] p-3 space-y-2.5 text-[12px] z-50 ${
+                    isFullscreen ? "max-h-[min(420px,64vh)]" : "max-h-[min(320px,54vh)]"
+                  }`}
+                >
+                  <div className="space-y-1">
+                    <div className="text-[11px] text-white/60 px-1">直播清晰度</div>
+                    <div className="grid grid-cols-2 gap-1">
+                      {playInfo.qualities.map((q) => {
+                        const active = q.qn === playInfo.current_qn;
+                        return (
+                          <button
+                            key={q.qn}
+                            onClick={() => {
+                              setRequestedQn(q.qn);
+                              onUpdatePrefs?.({ live_default_qn: q.qn });
+                              setLivePopover(null);
+                              toast.info(`正在切换直播画质：${q.label}（已记忆）`);
+                            }}
+                            className="h-7.5 px-2.5 rounded-lg flex items-center justify-between pressable hover:bg-white/12"
+                            style={{
+                              background: active
+                                ? "rgba(0, 174, 236, 0.30)"
+                                : "rgba(255,255,255,0.08)",
+                              color: active ? "#7cdbff" : "rgba(255,255,255,0.88)",
+                            }}
+                          >
+                            <span>{q.label}</span>
+                            {active && <Check size={12} />}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {playInfo.lines && playInfo.lines.length > 0 && (
+                    <div className="space-y-1 pt-2 border-t border-white/12">
+                      <div className="text-[11px] text-white/60 px-1 flex items-center justify-between">
+                        <span>CDN 线路切换</span>
+                        <span>{playInfo.lines.length} 条可用</span>
+                      </div>
+                      <div className="space-y-1">
+                        {playInfo.lines.map((ln, idx) => {
+                          const active = idx === selectedLineIdx;
+                          return (
+                            <button
+                              key={`${ln.host}-${idx}`}
+                              onClick={() => {
+                                setSelectedLineIdx(idx);
+                                setLivePopover(null);
+                                toast.success(`已切换至 ${ln.name}`);
+                              }}
+                              className="w-full h-8 px-2.5 rounded-lg flex items-center justify-between text-left hover:bg-white/12 pressable"
+                              style={{
+                                background: active
+                                  ? "rgba(0, 174, 236, 0.28)"
+                                  : "rgba(255,255,255,0.06)",
+                                color: active ? "#7cdbff" : "rgba(255,255,255,0.86)",
+                              }}
+                            >
+                              <span className="truncate flex items-center gap-1.5">
+                                <RadioIcon size={11} />
+                                <span>{ln.name}</span>
+                              </span>
+                              {active && <Check size={12} />}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="pt-2 border-t border-white/12">
+                    <button
+                      onClick={() => {
+                        const next = !lowLatency;
+                        setLowLatency(next);
+                        onUpdatePrefs?.({ live_low_latency: next });
+                        toast.info(
+                          next
+                            ? "已切换低延迟直播模式"
+                            : "已切换高流畅大缓冲模式（更抗卡顿）",
+                        );
+                      }}
+                      className="w-full h-8 px-2.5 rounded-lg flex items-center justify-between text-[11.5px] pressable"
+                      style={{
+                        background: lowLatency
+                          ? "rgba(0, 174, 236, 0.24)"
+                          : "rgba(255,255,255,0.08)",
+                        color: lowLatency ? "#7cdbff" : "rgba(255,255,255,0.82)",
+                      }}
+                    >
+                      <span>低延迟直播策略</span>
+                      <span>{lowLatency ? "低延迟" : "高流畅"}</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Live Studio / Display / Audio Boost / Sleep Timer Drawer */}
+              {livePopover === "settings" && (
+                <div
+                  className={`lg-cinema-drawer absolute right-2 bottom-[calc(100%+10px)] w-[304px] overflow-y-auto kino-scroll rounded-[18px] p-3.5 space-y-3 text-[12px] z-50 ${
+                    isFullscreen ? "max-h-[min(460px,68vh)]" : "max-h-[min(330px,54vh)]"
+                  }`}
+                >
+                  <div className="flex items-center justify-between font-medium">
+                    <span>直播间画面与音频设置</span>
+                    <button
+                      onClick={() => setAudioOnly((a) => !a)}
+                      className="px-2.5 py-0.5 rounded-full text-[11px] flex items-center gap-1 pressable"
+                      style={{
+                        background: audioOnly
+                          ? "var(--brand)"
+                          : "rgba(255,255,255,0.14)",
+                      }}
+                    >
+                      <Headphones size={11} />
+                      <span>{audioOnly ? "仅听音频中" : "仅听音频"}</span>
+                    </button>
+                  </div>
+
+                  {/* Volume Boost */}
+                  <div className="space-y-1">
+                    <div className="flex justify-between text-[11px] text-white/65">
+                      <span>响度增益（突破 100% 音量）</span>
+                      <span className="font-mono text-[#7cdbff]">
+                        {Math.round(volumeBoost * 100)}%
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-4 gap-1">
+                      {[1, 1.5, 2, 3].map((b) => (
+                        <button
+                          key={b}
+                          onClick={() => setVolumeBoost(b)}
+                          className="h-7 rounded-lg font-mono text-[11px] pressable"
+                          style={{
+                            background:
+                              Math.abs(volumeBoost - b) < 0.05
+                                ? "rgba(0, 174, 236, 0.34)"
+                                : "rgba(255,255,255,0.10)",
+                            color:
+                              Math.abs(volumeBoost - b) < 0.05 ? "#7cdbff" : undefined,
+                          }}
+                        >
+                          {Math.round(b * 100)}%
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Aspect Ratio & Transform */}
+                  <div className="space-y-1.5">
+                    <div className="text-[11px] text-white/65">画面比例与变换</div>
+                    <div className="grid grid-cols-3 gap-1 text-[11px]">
+                      {(
+                        [
+                          ["contain", "自适应"],
+                          ["cover", "铺满裁切"],
+                          ["fill", "拉伸填满"],
+                        ] as const
+                      ).map(([mode, label]) => (
+                        <button
+                          key={mode}
+                          onClick={() => setAspectMode(mode)}
+                          className="h-7 rounded-lg pressable"
+                          style={{
+                            background:
+                              aspectMode === mode
+                                ? "rgba(0, 174, 236, 0.34)"
+                                : "rgba(255,255,255,0.10)",
+                            color: aspectMode === mode ? "#7cdbff" : undefined,
+                          }}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="grid grid-cols-3 gap-1 text-[11px]">
+                      <button
+                        onClick={() => setMirrorX((m) => !m)}
+                        className="h-7 rounded-lg flex items-center justify-center gap-1 pressable"
+                        style={{
+                          background: mirrorX
+                            ? "rgba(0, 174, 236, 0.34)"
+                            : "rgba(255,255,255,0.10)",
+                          color: mirrorX ? "#7cdbff" : undefined,
+                        }}
+                      >
+                        <FlipHorizontal2 size={12} /> 镜像
+                      </button>
+                      <button
+                        onClick={() => setRotateDeg((d) => (d + 90) % 360)}
+                        className="h-7 rounded-lg flex items-center justify-center gap-1 pressable"
+                        style={{
+                          background:
+                            rotateDeg !== 0
+                              ? "rgba(0, 174, 236, 0.34)"
+                              : "rgba(255,255,255,0.10)",
+                          color: rotateDeg !== 0 ? "#7cdbff" : undefined,
+                        }}
+                      >
+                        <RotateCw size={12} /> 旋转{rotateDeg ? ` ${rotateDeg}°` : ""}
+                      </button>
+                      <button
+                        onClick={() => setShowStats((s) => !s)}
+                        className="h-7 rounded-lg flex items-center justify-center gap-1 pressable"
+                        style={{
+                          background: showStats
+                            ? "rgba(0, 174, 236, 0.34)"
+                            : "rgba(255,255,255,0.10)",
+                          color: showStats ? "#7cdbff" : undefined,
+                        }}
+                      >
+                        <Activity size={12} /> 流信息
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Video Filter */}
+                  <div className="space-y-1">
+                    <div className="text-[11px] text-white/65">护眼与画面滤镜</div>
+                    <div className="grid grid-cols-4 gap-1 text-[11px]">
+                      {(
+                        [
+                          ["normal", "标准"],
+                          ["vivid", "鲜艳"],
+                          ["soft", "护眼"],
+                          ["dim", "暗室"],
+                        ] as [VideoFilter, string][]
+                      ).map(([id, label]) => (
+                        <button
+                          key={id}
+                          onClick={() => setVideoFilter(id)}
+                          className="h-7 rounded-lg pressable"
+                          style={{
+                            background:
+                              videoFilter === id
+                                ? "rgba(0, 174, 236, 0.34)"
+                                : "rgba(255,255,255,0.10)",
+                            color: videoFilter === id ? "#7cdbff" : undefined,
+                          }}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Sleep Timer */}
+                  <div className="space-y-1 pt-1.5 border-t border-white/12">
+                    <div className="text-[11px] text-white/65 flex items-center gap-1">
+                      <Timer size={11.5} /> 助眠定时关闭
+                    </div>
+                    <div className="grid grid-cols-4 gap-1 text-[11px]">
+                      {[0, 15, 30, 60].map((m) => (
+                        <button
+                          key={m}
+                          onClick={() => {
+                            setSleepMinutes(m);
+                            toast.info(
+                              m === 0 ? "已取消定时关闭" : `已设定 ${m} 分钟后自动退出直播间`,
+                            );
+                          }}
+                          className="h-7 rounded-lg pressable"
+                          style={{
+                            background:
+                              sleepMinutes === m
+                                ? "rgba(0, 174, 236, 0.34)"
+                                : "rgba(255,255,255,0.10)",
+                            color: sleepMinutes === m ? "#7cdbff" : undefined,
+                          }}
+                        >
+                          {m === 0 ? "关闭" : `${m}分`}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+
               <div className="lg-cinema h-11.5 px-3 rounded-full flex items-center justify-between gap-2 text-white">
                 <div className="relative z-10 flex items-center gap-1 shrink-0">
                   <button
@@ -1083,12 +1914,32 @@ export function LiveTheaterOverlay({
                     {playing ? <Pause size={15} /> : <Play size={15} />}
                   </button>
                   <button
-                    onClick={() => setMuted((m) => !m)}
+                    onClick={() => {
+                      const next = !muted;
+                      setMuted(next);
+                      persistLiveVolume(volume, next);
+                    }}
                     title="静音 (M)"
                     className="w-8 h-8 rounded-full flex items-center justify-center hover:bg-white/15 pressable"
                   >
-                    {muted ? <VolumeX size={15} /> : <Volume2 size={15} />}
+                    {muted || volume === 0 ? <VolumeX size={15} /> : <Volume2 size={15} />}
                   </button>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.02}
+                    value={muted ? 0 : volume}
+                    onChange={(e) => {
+                      const nv = Number(e.target.value);
+                      setVolume(nv);
+                      const nextMuted = nv <= 0;
+                      if (nv > 0) setMuted(false);
+                      persistLiveVolume(nv, nextMuted);
+                    }}
+                    title={`音量 ${Math.round((muted ? 0 : volume) * 100)}%（自动记忆）`}
+                    className="kino-slider w-16 hidden sm:block mr-1"
+                  />
                   <button
                     onClick={() => setReloadKey((k) => k + 1)}
                     title="刷新直播流"
@@ -1122,37 +1973,30 @@ export function LiveTheaterOverlay({
                     <Camera size={14} />
                   </button>
                   <button
-                    onClick={() => setShowOverlayDm((s) => !s)}
-                    title="开关画面弹幕 (D)"
+                    onClick={() =>
+                      setLivePopover((p) => (p === "danmaku" ? null : "danmaku"))
+                    }
+                    title="直播弹幕设置（开关 / 透明度 / 字号 / 速度 / 区域 / 屏蔽词）"
                     className="h-7 px-2.5 rounded-full text-[11.5px] font-semibold flex items-center gap-1 pressable"
                     style={{
-                      background: showOverlayDm
-                        ? "rgba(255,255,255,0.24)"
-                        : "rgba(255,255,255,0.08)",
+                      background:
+                        livePopover === "danmaku" || showOverlayDm
+                          ? "rgba(255,255,255,0.22)"
+                          : "rgba(255,255,255,0.08)",
+                      color: showOverlayDm ? "#ffffff" : "rgba(255,255,255,0.68)",
                     }}
                   >
                     <MessageSquareText size={12.5} />
-                    <span>{showOverlayDm ? "弹幕开" : "弹幕关"}</span>
+                    <span>{showOverlayDm ? "弹幕设置" : "弹幕关"}</span>
                   </button>
-                  {showOverlayDm && (
-                    <button
-                      onClick={() =>
-                        setDmOpacity((o) => (o > 0.85 ? 0.55 : o < 0.65 ? 0.8 : 0.95))
-                      }
-                      title="切换直播弹幕不透明度"
-                      className="h-7 px-2 rounded-full text-[11px] font-mono hover:bg-white/15 pressable hidden sm:inline-flex items-center"
-                    >
-                      {Math.round(dmOpacity * 100)}%
-                    </button>
-                  )}
                 </div>
 
-                {/* Inline Live Danmaku Sender in Fullscreen Mode! */}
+                {/* Inline Live Danmaku Sender in Fullscreen Mode */}
                 {isFullscreen && (
                   <form
                     onSubmit={handleSendChat}
                     onClick={(e) => e.stopPropagation()}
-                    className="relative z-10 flex-1 max-w-[360px] h-8 px-3 rounded-full bg-white/12 flex items-center gap-2"
+                    className="relative z-10 flex-1 max-w-[340px] h-8 px-3 rounded-full bg-white/12 flex items-center gap-2"
                   >
                     <input
                       value={chatInput}
@@ -1171,28 +2015,48 @@ export function LiveTheaterOverlay({
                   </form>
                 )}
 
-                {/* Live Quality Selector + Fullscreen */}
+                {/* Live Quality + Line Switcher + Studio Settings + Fullscreen */}
                 <div className="relative z-10 flex items-center gap-1 shrink-0">
-                  {(playInfo?.qualities || []).slice(0, 4).map((q) => {
-                    const active = q.qn === playInfo?.current_qn;
-                    return (
-                      <button
-                        key={q.qn}
-                        onClick={() => {
-                          setRequestedQn(q.qn);
-                          toast.info(`正在切换直播画质：${q.label}`);
-                        }}
-                        className="h-7 px-2.5 rounded-full text-[11.5px] font-medium pressable"
-                        style={{
-                          background: active
-                            ? "rgba(255,255,255,0.28)"
-                            : "rgba(255,255,255,0.10)",
-                        }}
-                      >
-                        {q.label}
-                      </button>
-                    );
-                  })}
+                  <button
+                    onClick={() =>
+                      setLivePopover((p) => (p === "quality" ? null : "quality"))
+                    }
+                    title="清晰度与多 CDN 线路切换"
+                    className="h-7 px-2.5 rounded-full text-[11.5px] font-medium flex items-center gap-1 pressable hover:bg-white/20"
+                    style={{
+                      background:
+                        livePopover === "quality"
+                          ? "rgba(0, 174, 236, 0.35)"
+                          : "rgba(255,255,255,0.14)",
+                    }}
+                  >
+                    <SlidersHorizontal size={12} />
+                    <span>
+                      {currentQnLabel}
+                      {playInfo?.lines && playInfo.lines.length > 1
+                        ? ` · 线${selectedLineIdx + 1}`
+                        : ""}
+                    </span>
+                  </button>
+                  <button
+                    onClick={() =>
+                      setLivePopover((p) => (p === "settings" ? null : "settings"))
+                    }
+                    title="直播画面、音画增强、仅听音频、定时关闭"
+                    className="w-8 h-8 rounded-full flex items-center justify-center hover:bg-white/15 pressable"
+                    style={{
+                      color:
+                        livePopover === "settings" ||
+                        audioOnly ||
+                        mirrorX ||
+                        rotateDeg !== 0 ||
+                        volumeBoost > 1
+                          ? "#7cdbff"
+                          : "#ffffff",
+                    }}
+                  >
+                    <Wand2 size={14.5} />
+                  </button>
                   <button
                     onClick={toggleFullscreen}
                     title="全屏播放 (F)"
@@ -1269,10 +2133,22 @@ export function LiveTheaterOverlay({
                     正在连接直播间弹幕服务器…
                   </div>
                 ) : (
-                  (pureChat
-                    ? chatLog.filter((m) => m.kind === "chat" || m.kind === "status")
-                    : chatLog
-                  ).map((m) =>
+                  (() => {
+                    const blocks = dmBlockedWords
+                      .split(/[,，\n]+/)
+                      .map((s) => s.trim().toLowerCase())
+                      .filter(Boolean);
+                    return chatLog.filter((m) => {
+                      if (pureChat && m.kind !== "chat" && m.kind !== "status") {
+                        return false;
+                      }
+                      if (blocks.length > 0 && m.kind === "chat") {
+                        const lower = m.text.toLowerCase();
+                        if (blocks.some((k) => lower.includes(k))) return false;
+                      }
+                      return true;
+                    });
+                  })().map((m) =>
                     m.kind === "superchat" ? (
                       <div
                         key={m._id}

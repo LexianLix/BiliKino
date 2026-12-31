@@ -99,13 +99,38 @@ impl ProxyState {
         } else {
             raw.to_string()
         };
-        if normalized.contains("hdslb.com/") && !normalized.contains('@') && !normalized.contains(".gif") {
+        let lower = normalized.to_ascii_lowercase();
+        if normalized.contains("hdslb.com/")
+            && !normalized.contains('@')
+            && !normalized.contains('?')
+            && !lower.contains(".gif")
+            && !lower.contains(".svg")
+        {
             if normalized.contains("/bfs/face/") {
                 normalized.push_str("@120w_120h_1c.webp");
             } else {
                 normalized.push_str("@672w_378h_1c.webp");
             }
         }
+        format!(
+            "{}/img?url={}",
+            self.base_url(),
+            urlencoding::encode(&normalized)
+        )
+    }
+
+    /// Proxy dynamic/feed/article images without breaking signed URLs or cropping aspect ratio.
+    pub fn dynamic_img_url(&self, raw: &str) -> String {
+        if raw.is_empty() {
+            return String::new();
+        }
+        let normalized = if raw.starts_with("//") {
+            format!("https:{}", raw)
+        } else if raw.starts_with("http://") {
+            raw.replacen("http://", "https://", 1)
+        } else {
+            raw.to_string()
+        };
         format!(
             "{}/img?url={}",
             self.base_url(),
@@ -124,7 +149,13 @@ impl ProxyState {
         } else {
             raw.to_string()
         };
-        if normalized.contains("hdslb.com/") && !normalized.contains('@') && !normalized.contains(".gif") {
+        let lower = normalized.to_ascii_lowercase();
+        if normalized.contains("hdslb.com/")
+            && !normalized.contains('@')
+            && !normalized.contains('?')
+            && !lower.contains(".gif")
+            && !lower.contains(".svg")
+        {
             normalized.push_str("@360w_480h_1c.webp");
         }
         format!(

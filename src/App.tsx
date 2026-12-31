@@ -281,10 +281,27 @@ export default function App() {
       .getLibrary()
       .then((b) => setContinueItems(b.history))
       .catch(() => {});
-    api
-      .getFollowings(1)
-      .then((list) => setFollowingUps(list))
-      .catch(() => {});
+    // Fetch up to 4 pages (200 followed UPs) so users with large following lists can filter anyone in Dynamic rail
+    (async () => {
+      try {
+        const all: UpSearchItem[] = [];
+        const seen = new Set<number>();
+        for (let p = 1; p <= 4; p++) {
+          const batch = await api.getFollowings(p);
+          if (!batch || batch.length === 0) break;
+          for (const u of batch) {
+            if (!seen.has(u.mid)) {
+              seen.add(u.mid);
+              all.push(u);
+            }
+          }
+          if (batch.length < 40) break;
+        }
+        setFollowingUps(all);
+      } catch {
+        // ignore if not logged in
+      }
+    })();
   }, []);
 
   const refreshMessages = useCallback(() => {
@@ -540,23 +557,34 @@ export default function App() {
     };
   }, []);
 
-  // Consume startup bilibili:// or bilikino:// deep-link argument cleanly
+  // Consume startup bilibili:// or bilikino:// deep-link argument + live single-instance deep-link events
   useEffect(() => {
+    const dispatchDeepLink = (raw: string | null) => {
+      if (!raw) return;
+      const cleaned = raw
+        .replace(/^bilikino:\/\//i, "")
+        .replace(/^bilibili:\/\/video\//i, "https://www.bilibili.com/video/")
+        .replace(/^bilibili:\/\/live\//i, "https://live.bilibili.com/");
+      if (cleaned.trim()) {
+        window.setTimeout(() => {
+          handleSmartSearchSubmit(cleaned.trim());
+        }, 350);
+      }
+    };
     api
       .consumeStartupDeepLink()
-      .then((raw) => {
-        if (!raw) return;
-        const cleaned = raw
-          .replace(/^bilikino:\/\//i, "")
-          .replace(/^bilibili:\/\/video\//i, "https://www.bilibili.com/video/")
-          .replace(/^bilibili:\/\/live\//i, "https://live.bilibili.com/");
-        if (cleaned.trim()) {
-          window.setTimeout(() => {
-            handleSmartSearchSubmit(cleaned.trim());
-          }, 500);
-        }
-      })
+      .then((raw) => dispatchDeepLink(raw))
       .catch(() => {});
+
+    let unDeep: (() => void) | null = null;
+    listen<string>("bilikino-deep-link", (ev) => {
+      dispatchDeepLink(ev.payload);
+    }).then((fn) => {
+      unDeep = fn;
+    });
+    return () => {
+      unDeep?.();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -2248,6 +2276,8 @@ export default function App() {
           {directLiveRoom && (
             <LiveTheaterOverlay
               room={directLiveRoom}
+              prefs={prefs}
+              onUpdatePrefs={updatePrefs}
               onOpenUpSpace={(uid, uname) => {
                 setDirectLiveRoom(null);
                 handleOpenUpSpace(uid, uname);
@@ -2416,6 +2446,7 @@ export default function App() {
             open={multiScreen.open}
             initialRooms={multiScreen.initial}
             suggestedRooms={multiScreen.suggested}
+            volume={prefs.player_volume ?? 0.85}
             onExpandRoom={(r) => setDirectLiveRoom(r)}
             onClose={() => setMultiScreen((s) => ({ ...s, open: false }))}
           />

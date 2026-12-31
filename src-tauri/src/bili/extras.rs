@@ -142,12 +142,19 @@ pub fn detect_ffmpeg_path() -> Option<PathBuf> {
                 }
             }
         }
-        for candidate in [
-            r"C:\ffmpeg\bin\ffmpeg.exe",
-            r"C:\Program Files\ffmpeg\bin\ffmpeg.exe",
-            r"C:\ProgramData\chocolatey\bin\ffmpeg.exe",
-        ] {
-            let p = PathBuf::from(candidate);
+        let mut candidates: Vec<PathBuf> = vec![
+            PathBuf::from(r"C:\ProgramData\chocolatey\bin\ffmpeg.exe"),
+        ];
+        for drive in ['C', 'D', 'E', 'F'] {
+            candidates.push(PathBuf::from(format!(r"{}:\ffmpeg\bin\ffmpeg.exe", drive)));
+            candidates.push(PathBuf::from(format!(r"{}:\Program Files\ffmpeg\bin\ffmpeg.exe", drive)));
+            candidates.push(PathBuf::from(format!(r"{}:\Software\ffmpeg\bin\ffmpeg.exe", drive)));
+        }
+        if let Some(home) = dirs::home_dir() {
+            candidates.push(home.join(r"scoop\shims\ffmpeg.exe"));
+            candidates.push(home.join(r"scoop\apps\ffmpeg\current\bin\ffmpeg.exe"));
+        }
+        for p in candidates {
             if p.is_file() {
                 return Some(p);
             }

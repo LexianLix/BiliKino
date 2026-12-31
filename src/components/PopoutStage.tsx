@@ -40,7 +40,11 @@ export function PopoutStage({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [pinned, setPinned] = useState(true);
   const [playing, setPlaying] = useState(false);
+  const [volume, setVolume] = useState(0.85);
   const [muted, setMuted] = useState(false);
+  const [defaultQn, setDefaultQn] = useState(80);
+  const [liveDefaultQn, setLiveDefaultQn] = useState(10000);
+  const [prefsLoaded, setPrefsLoaded] = useState(false);
   const [opacity, setOpacity] = useState(1.0);
   const [curTime, setCurTime] = useState(0);
   const [duration, setDuration] = useState(0);
@@ -56,12 +60,39 @@ export function PopoutStage({
       .getPrefs()
       .then((p) => {
         document.documentElement.setAttribute("data-theme", p.theme);
-        document.documentElement.setAttribute("data-backdrop", p.backdrop_mode || "acrylic");
+        document.documentElement.setAttribute(
+          "data-backdrop",
+          p.backdrop_mode || "acrylic",
+        );
+        if (typeof p.player_volume === "number") {
+          setVolume(Math.max(0, Math.min(1, p.player_volume)));
+        }
+        if (typeof p.player_muted === "boolean") {
+          setMuted(p.player_muted);
+        }
+        if (typeof p.default_qn === "number" && p.default_qn > 0) {
+          setDefaultQn(p.default_qn);
+        }
+        if (typeof p.live_default_qn === "number" && p.live_default_qn > 0) {
+          setLiveDefaultQn(p.live_default_qn);
+        }
+        if (typeof p.danmaku_enabled === "boolean") {
+          setDmEnabled(p.danmaku_enabled);
+        }
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => setPrefsLoaded(true));
   }, []);
 
   useEffect(() => {
+    const el = videoRef.current;
+    if (!el) return;
+    el.volume = muted ? 0 : volume;
+    el.muted = muted;
+  }, [volume, muted]);
+
+  useEffect(() => {
+    if (!prefsLoaded) return;
     let alive = true;
     let dashPlayer: { destroy: () => void } | null = null;
     let hlsPlayer: { destroy: () => void } | null = null;
@@ -78,7 +109,7 @@ export function PopoutStage({
           const playInfo = await api.getPlayInfo(
             detail.bvid,
             detail.cid,
-            80,
+            defaultQn,
             codecs.allowAv1,
             codecs.allowHevc,
           );
@@ -90,6 +121,7 @@ export function PopoutStage({
 
           const el = videoRef.current;
           if (!el) return;
+          el.volume = muted ? 0 : volume;
           if (playInfo.mpd_url) {
             const dashjs = await import("dashjs");
             if (!alive) return;
@@ -112,10 +144,11 @@ export function PopoutStage({
         } else {
           const roomId = Number(target);
           if (!roomId) throw new Error("无效直播间号");
-          const info = await api.getLivePlayInfo(roomId, 10000);
+          const info = await api.getLivePlayInfo(roomId, liveDefaultQn);
           if (!alive) return;
           const el = videoRef.current;
           if (!el) return;
+          el.volume = muted ? 0 : volume;
           const HlsMod = await import("hls.js");
           const Hls = HlsMod.default;
           if (Hls.isSupported()) {
@@ -152,7 +185,8 @@ export function PopoutStage({
         // ignore
       }
     };
-  }, [kind, target, title, initialTime]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [prefsLoaded, kind, target, title, initialTime, defaultQn, liveDefaultQn]);
 
   const togglePin = async () => {
     const next = !pinned;
@@ -331,8 +365,22 @@ export function PopoutStage({
             onClick={() => setMuted((m) => !m)}
             className="w-7 h-7 rounded-full flex items-center justify-center hover:bg-white/15 text-white shrink-0"
           >
-            {muted ? <VolumeX size={14} /> : <Volume2 size={14} />}
+            {muted || volume === 0 ? <VolumeX size={14} /> : <Volume2 size={14} />}
           </button>
+          <input
+            type="range"
+            min={0}
+            max={1}
+            step={0.02}
+            value={muted ? 0 : volume}
+            onChange={(e) => {
+              const nv = Number(e.target.value);
+              setVolume(nv);
+              if (nv > 0) setMuted(false);
+            }}
+            title={`音量 ${Math.round((muted ? 0 : volume) * 100)}%`}
+            className="kino-slider w-12 shrink-0"
+          />
 
           <button
             onClick={toggleFs}

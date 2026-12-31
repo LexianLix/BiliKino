@@ -1,5 +1,7 @@
 ﻿import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { listen } from "@tauri-apps/api/event";
+import pkg from "../../package.json";
 import { motion, AnimatePresence } from "motion/react";
 import {
   X,
@@ -107,7 +109,7 @@ export function QrLoginModal({
     };
   }, [open, session]);
 
-  return (
+  return createPortal(
     <AnimatePresence>
       {open && (
         <motion.div
@@ -116,7 +118,7 @@ export function QrLoginModal({
           exit={{ opacity: 0 }}
           transition={{ duration: 0.16 }}
           onClick={onClose}
-          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          className="fixed inset-0 z-[9990] flex items-center justify-center p-4"
           style={{
             background: "rgba(0, 0, 0, 0.44)",
             backdropFilter: "blur(8px)",
@@ -182,7 +184,8 @@ export function QrLoginModal({
           </motion.div>
         </motion.div>
       )}
-    </AnimatePresence>
+    </AnimatePresence>,
+    document.body,
   );
 }
 
@@ -248,7 +251,7 @@ export function SettingsModal({
     onSave(next);
   };
 
-  return (
+  return createPortal(
     <AnimatePresence>
       {open && (
         <motion.div
@@ -257,7 +260,7 @@ export function SettingsModal({
           exit={{ opacity: 0 }}
           transition={{ duration: 0.16 }}
           onClick={onClose}
-          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          className="fixed inset-0 z-[9990] flex items-center justify-center p-4"
           style={{
             background: "rgba(0, 0, 0, 0.44)",
             backdropFilter: "blur(8px)",
@@ -1103,7 +1106,7 @@ export function SettingsModal({
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2 text-[13.5px] font-medium">
                   <Download size={15} style={{ color: "var(--brand)" }} />
-                  <span>版本更新（当前 v1.3.0）</span>
+                  <span>版本更新（当前 v{pkg.version}）</span>
                 </div>
                 <button
                   type="button"
@@ -1584,7 +1587,8 @@ export function SettingsModal({
           </motion.div>
         </motion.div>
       )}
-    </AnimatePresence>
+    </AnimatePresence>,
+    document.body,
   );
 }
 
@@ -1699,7 +1703,7 @@ export function FavFolderModal({
     }
   };
 
-  return (
+  return createPortal(
     <AnimatePresence>
       {open && (
         <motion.div
@@ -1708,7 +1712,7 @@ export function FavFolderModal({
           exit={{ opacity: 0 }}
           transition={{ duration: 0.16 }}
           onClick={onClose}
-          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          className="fixed inset-0 z-[9990] flex items-center justify-center p-4"
           style={{
             background: "rgba(0, 0, 0, 0.52)",
             backdropFilter: "blur(8px)",
@@ -1814,7 +1818,8 @@ export function FavFolderModal({
           </motion.div>
         </motion.div>
       )}
-    </AnimatePresence>
+    </AnimatePresence>,
+    document.body,
   );
 }
 
@@ -1834,7 +1839,7 @@ export function UpdateAvailableModal({
   onToggleMirror: () => void;
   onClose: () => void;
 }) {
-  return (
+  return createPortal(
     <AnimatePresence>
       {open && info && (
         <motion.div
@@ -1843,7 +1848,7 @@ export function UpdateAvailableModal({
           exit={{ opacity: 0 }}
           transition={{ duration: 0.16 }}
           onClick={onClose}
-          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          className="fixed inset-0 z-[9990] flex items-center justify-center p-4"
           style={{
             background: "rgba(0, 0, 0, 0.48)",
             backdropFilter: "blur(8px)",
@@ -1910,6 +1915,7 @@ export function UpdateAvailableModal({
           </motion.div>
         </motion.div>
       )}
-    </AnimatePresence>
+    </AnimatePresence>,
+    document.body,
   );
 }

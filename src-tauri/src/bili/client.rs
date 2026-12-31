@@ -76,6 +76,14 @@ pub struct VideoDetail {
     pub related: Vec<VideoCard>,
     pub tags: Vec<String>,
     pub ugc_season: Option<UgcSeason>,
+    #[serde(default)]
+    pub following: bool,
+    #[serde(default)]
+    pub liked: bool,
+    #[serde(default)]
+    pub coined: bool,
+    #[serde(default)]
+    pub favorited: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -212,6 +220,8 @@ pub struct LiveRoomDetail {
     pub attention: u64,
     pub online: u64,
     pub live_time: String,
+    #[serde(default)]
+    pub is_following: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -299,6 +309,35 @@ pub struct FollowingTag {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DynamicRichNode {
+    pub kind: String, // "text" | "emoji" | "web" | "bv" | "at" | "topic" | "view_picture" | "goods" | "lottery"
+    pub text: String,
+    #[serde(default)]
+    pub jump_url: String,
+    #[serde(default)]
+    pub icon_url: String,
+    #[serde(default)]
+    pub rid: String,
+    #[serde(default)]
+    pub pics: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DynamicExtraCard {
+    pub kind: String, // "common" | "reserve" | "vote" | "ugc" | "goods" | "music" | "medialist" | "courses" | "blocked" | "article"
+    pub title: String,
+    pub desc: String,
+    #[serde(default)]
+    pub cover: String,
+    #[serde(default)]
+    pub jump_url: String,
+    #[serde(default)]
+    pub bvid: String,
+    #[serde(default)]
+    pub badge: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DynamicPost {
     pub id_str: String,
     pub kind: String, // "video" | "draw" | "word" | "forward" | "pgc" | "live" | "article"
@@ -309,6 +348,8 @@ pub struct DynamicPost {
     pub pub_action: String,
     pub text: String,
     pub emotes: HashMap<String, String>,
+    #[serde(default)]
+    pub rich_nodes: Vec<DynamicRichNode>,
     pub images: Vec<String>,
     pub video: Option<VideoCard>,
     pub bangumi_season_id: u64,
@@ -323,6 +364,18 @@ pub struct DynamicPost {
     pub comment_type: u32,
     pub extra_title: String,
     pub extra_desc: String,
+    #[serde(default)]
+    pub extra_cards: Vec<DynamicExtraCard>,
+    #[serde(default)]
+    pub opus_url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LiveLineOption {
+    pub name: String,
+    pub stream_url: String,
+    pub protocol: String, // "hls" | "flv"
+    pub host: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -331,6 +384,8 @@ pub struct LivePlayInfo {
     pub stream_url: String,
     pub current_qn: u64,
     pub qualities: Vec<QualityOption>,
+    #[serde(default)]
+    pub lines: Vec<LiveLineOption>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -426,6 +481,22 @@ pub struct SubtitleCue {
     pub from: f64,
     pub to: f64,
     pub content: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SubtitleTrack {
+    pub id: String,
+    pub lan: String,
+    pub lan_doc: String,
+    pub url: String,
+    pub is_ai: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SubtitleBundle {
+    pub tracks: Vec<SubtitleTrack>,
+    pub active_id: String,
+    pub cues: Vec<SubtitleCue>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -751,6 +822,31 @@ impl BiliClient {
         url.to_string()
     }
 
+    fn normalize_jump_url(raw: &str) -> String {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return String::new();
+        }
+        if trimmed.starts_with("//") {
+            format!("https:{}", trimmed)
+        } else {
+            trimmed.to_string()
+        }
+    }
+
+    fn extract_bvid_from_str(s: &str) -> String {
+        if let Some(pos) = s.find("BV1") {
+            let candidate: String = s[pos..]
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric())
+                .collect();
+            if candidate.len() >= 10 {
+                return candidate;
+            }
+        }
+        String::new()
+    }
+
     fn parse_dynamic_item(&self, item: &Value) -> Option<DynamicPost> {
         let id_str = item["id_str"].as_str().unwrap_or("").to_string();
         let dtype = item["type"].as_str().unwrap_or("");
@@ -765,37 +861,176 @@ impl BiliClient {
         let pub_time = author["pub_time"].as_str().unwrap_or("").to_string();
         let pub_action = author["pub_action"].as_str().unwrap_or("").to_string();
 
-        // Collect rich text & emotes from either desc or major.opus.summary
+        // Collect rich text, inline links, inline pictures & emotes from desc or major.opus.summary
         let mut text = dyn_mod["desc"]["text"]
             .as_str()
             .unwrap_or("")
             .to_string();
         let mut emotes = HashMap::new();
-        for rich_nodes in [
-            dyn_mod["desc"]["rich_text_nodes"].as_array(),
-            dyn_mod["major"]["opus"]["summary"]["rich_text_nodes"].as_array(),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            for node in rich_nodes {
-                if node["type"].as_str() == Some("RICH_TEXT_NODE_TYPE_EMOJI") {
-                    if let (Some(k), Some(u)) = (
-                        node["emoji"]["text"].as_str(),
-                        node["emoji"]["icon_url"].as_str(),
-                    ) {
-                        if !k.is_empty() && !u.is_empty() {
-                            emotes.insert(k.to_string(), self.proxy.img_url(u));
+        let mut rich_nodes: Vec<DynamicRichNode> = Vec::new();
+        let mut images = Vec::new();
+        let mut seen_imgs = std::collections::HashSet::new();
+
+        let mut push_img = |raw: &str| {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return;
+            }
+            if seen_imgs.insert(trimmed.to_string()) {
+                images.push(self.proxy.dynamic_img_url(trimmed));
+            }
+        };
+
+        let chosen_rich_arr = dyn_mod["desc"]["rich_text_nodes"]
+            .as_array()
+            .filter(|a| !a.is_empty())
+            .or_else(|| {
+                dyn_mod["major"]["opus"]["summary"]["rich_text_nodes"]
+                    .as_array()
+                    .filter(|a| !a.is_empty())
+            });
+
+        if let Some(arr) = chosen_rich_arr {
+            for node in arr {
+                let ntype = node["type"].as_str().unwrap_or("RICH_TEXT_NODE_TYPE_TEXT");
+                let ntext = node["text"]
+                    .as_str()
+                    .or_else(|| node["orig_text"].as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let jump = Self::normalize_jump_url(node["jump_url"].as_str().unwrap_or(""));
+                let rid = node["rid"].as_str().unwrap_or("").to_string();
+
+                match ntype {
+                    "RICH_TEXT_NODE_TYPE_EMOJI" => {
+                        let k = node["emoji"]["text"].as_str().unwrap_or(&ntext);
+                        let u = node["emoji"]["icon_url"].as_str().unwrap_or("");
+                        let proxied = if !u.is_empty() {
+                            self.proxy.dynamic_img_url(u)
+                        } else {
+                            String::new()
+                        };
+                        if !k.is_empty() && !proxied.is_empty() {
+                            emotes.insert(k.to_string(), proxied.clone());
+                        }
+                        rich_nodes.push(DynamicRichNode {
+                            kind: "emoji".into(),
+                            text: k.to_string(),
+                            jump_url: String::new(),
+                            icon_url: proxied,
+                            rid: String::new(),
+                            pics: vec![],
+                        });
+                    }
+                    "RICH_TEXT_NODE_TYPE_VIEW_PICTURE" => {
+                        let mut node_pics = Vec::new();
+                        if let Some(pics) = node["pics"].as_array() {
+                            for p in pics {
+                                let src = p["src"]
+                                    .as_str()
+                                    .or_else(|| p["url"].as_str())
+                                    .unwrap_or("");
+                                if !src.is_empty() {
+                                    let proxied = self.proxy.dynamic_img_url(src);
+                                    node_pics.push(proxied);
+                                    push_img(src);
+                                }
+                            }
+                        }
+                        rich_nodes.push(DynamicRichNode {
+                            kind: "view_picture".into(),
+                            text: if ntext.is_empty() { "查看图片".into() } else { ntext },
+                            jump_url: jump,
+                            icon_url: String::new(),
+                            rid,
+                            pics: node_pics,
+                        });
+                    }
+                    "RICH_TEXT_NODE_TYPE_WEB" => {
+                        let bvid = Self::extract_bvid_from_str(&jump);
+                        rich_nodes.push(DynamicRichNode {
+                            kind: if !bvid.is_empty() { "bv".into() } else { "web".into() },
+                            text: if ntext.is_empty() { jump.clone() } else { ntext },
+                            jump_url: jump,
+                            icon_url: String::new(),
+                            rid: if !bvid.is_empty() { bvid } else { rid },
+                            pics: vec![],
+                        });
+                    }
+                    "RICH_TEXT_NODE_TYPE_BV" | "RICH_TEXT_NODE_TYPE_AV" => {
+                        let bvid = if rid.starts_with("BV") {
+                            rid.clone()
+                        } else {
+                            Self::extract_bvid_from_str(&jump)
+                        };
+                        rich_nodes.push(DynamicRichNode {
+                            kind: "bv".into(),
+                            text: if ntext.is_empty() { bvid.clone() } else { ntext },
+                            jump_url: jump,
+                            icon_url: String::new(),
+                            rid: bvid,
+                            pics: vec![],
+                        });
+                    }
+                    "RICH_TEXT_NODE_TYPE_AT" => {
+                        rich_nodes.push(DynamicRichNode {
+                            kind: "at".into(),
+                            text: ntext,
+                            jump_url: jump,
+                            icon_url: String::new(),
+                            rid,
+                            pics: vec![],
+                        });
+                    }
+                    "RICH_TEXT_NODE_TYPE_TOPIC" => {
+                        rich_nodes.push(DynamicRichNode {
+                            kind: "topic".into(),
+                            text: ntext,
+                            jump_url: jump,
+                            icon_url: String::new(),
+                            rid,
+                            pics: vec![],
+                        });
+                    }
+                    "RICH_TEXT_NODE_TYPE_GOODS" | "RICH_TEXT_NODE_TYPE_LOTTERY" | "RICH_TEXT_NODE_TYPE_VOTE" => {
+                        let kind = if ntype == "RICH_TEXT_NODE_TYPE_GOODS" {
+                            "goods"
+                        } else {
+                            "lottery"
+                        };
+                        rich_nodes.push(DynamicRichNode {
+                            kind: kind.into(),
+                            text: ntext,
+                            jump_url: jump,
+                            icon_url: String::new(),
+                            rid,
+                            pics: vec![],
+                        });
+                    }
+                    _ => {
+                        if !ntext.is_empty() {
+                            rich_nodes.push(DynamicRichNode {
+                                kind: "text".into(),
+                                text: ntext,
+                                jump_url: String::new(),
+                                icon_url: String::new(),
+                                rid: String::new(),
+                                pics: vec![],
+                            });
                         }
                     }
                 }
             }
         }
+
+        let opus_title = dyn_mod["major"]["opus"]["title"].as_str().unwrap_or("");
+        let opus_summary = dyn_mod["major"]["opus"]["summary"]["text"]
+            .as_str()
+            .unwrap_or("");
+        let opus_url = Self::normalize_jump_url(
+            dyn_mod["major"]["opus"]["jump_url"].as_str().unwrap_or(""),
+        );
         if text.is_empty() {
-            let opus_title = dyn_mod["major"]["opus"]["title"].as_str().unwrap_or("");
-            let opus_summary = dyn_mod["major"]["opus"]["summary"]["text"]
-                .as_str()
-                .unwrap_or("");
             if !opus_title.is_empty() && !opus_summary.is_empty() {
                 text = format!("【{}】\n{}", opus_title, opus_summary);
             } else if !opus_title.is_empty() {
@@ -804,26 +1039,33 @@ impl BiliClient {
                 text = opus_summary.to_string();
             }
         }
+        // Prepend opus title to rich_nodes when opus has a distinct title
+        if !opus_title.is_empty() && !rich_nodes.is_empty() {
+            rich_nodes.insert(
+                0,
+                DynamicRichNode {
+                    kind: "text".into(),
+                    text: format!("【{}】\n", opus_title),
+                    jump_url: String::new(),
+                    icon_url: String::new(),
+                    rid: String::new(),
+                    pics: vec![],
+                },
+            );
+        }
 
-        // Collect images from major.draw.items OR major.opus.pics
-        let mut images = Vec::new();
+        // Collect images from major.draw.items OR major.opus.pics (preserving full ratio & query params!)
         if let Some(arr) = dyn_mod["major"]["draw"]["items"].as_array() {
             for p in arr {
-                if let Some(src) = p["src"].as_str() {
-                    if !src.is_empty() {
-                        images.push(self.proxy.img_url(src));
-                    }
+                if let Some(src) = p["src"].as_str().or_else(|| p["url"].as_str()) {
+                    push_img(src);
                 }
             }
         }
-        if images.is_empty() {
-            if let Some(arr) = dyn_mod["major"]["opus"]["pics"].as_array() {
-                for p in arr {
-                    if let Some(src) = p["url"].as_str() {
-                        if !src.is_empty() {
-                            images.push(self.proxy.img_url(src));
-                        }
-                    }
+        if let Some(arr) = dyn_mod["major"]["opus"]["pics"].as_array() {
+            for p in arr {
+                if let Some(src) = p["url"].as_str().or_else(|| p["src"].as_str()) {
+                    push_img(src);
                 }
             }
         }
@@ -834,6 +1076,7 @@ impl BiliClient {
         let mut bangumi_season_id = 0u64;
         let mut bangumi_ep_id = 0u64;
         let mut live_room: Option<LiveRoom> = None;
+        let mut extra_cards: Vec<DynamicExtraCard> = Vec::new();
 
         if major_type == "MAJOR_TYPE_ARCHIVE" || dtype == "DYNAMIC_TYPE_AV" {
             let arc = &major["archive"];
@@ -860,6 +1103,19 @@ impl BiliClient {
                     badge: arc["stat"]["play"].as_str().unwrap_or("").to_string(),
                 });
             }
+        } else if major_type == "MAJOR_TYPE_UGC_SEASON" {
+            let ugc = &major["ugc_season"];
+            let jump = Self::normalize_jump_url(ugc["jump_url"].as_str().unwrap_or(""));
+            let bvid = Self::extract_bvid_from_str(&jump);
+            extra_cards.push(DynamicExtraCard {
+                kind: "ugc".into(),
+                title: ugc["title"].as_str().unwrap_or("合集更新").to_string(),
+                desc: ugc["stat"]["play"].as_str().unwrap_or("视频合集").to_string(),
+                cover: self.proxy.img_url(ugc["cover"].as_str().unwrap_or("")),
+                jump_url: jump,
+                bvid,
+                badge: ugc["badge"]["text"].as_str().unwrap_or("合集").to_string(),
+            });
         } else if major_type == "MAJOR_TYPE_PGC"
             || dtype == "DYNAMIC_TYPE_PGC"
             || dtype == "DYNAMIC_TYPE_PGC_UNION"
@@ -929,18 +1185,100 @@ impl BiliClient {
             let art = &major["article"];
             let title = art["title"].as_str().unwrap_or("");
             let desc = art["desc"].as_str().unwrap_or("");
-            if text.is_empty() && !title.is_empty() {
-                text = format!("【专栏】{}\n{}", title, desc);
-            }
+            let jump = Self::normalize_jump_url(art["jump_url"].as_str().unwrap_or(""));
+            let mut first_cover = String::new();
             if let Some(covers) = art["covers"].as_array() {
                 for c in covers {
                     if let Some(u) = c.as_str() {
                         if !u.is_empty() {
-                            images.push(self.proxy.img_url(u));
+                            if first_cover.is_empty() {
+                                first_cover = self.proxy.dynamic_img_url(u);
+                            }
+                            push_img(u);
                         }
                     }
                 }
             }
+            if !title.is_empty() {
+                extra_cards.push(DynamicExtraCard {
+                    kind: "article".into(),
+                    title: title.to_string(),
+                    desc: desc.to_string(),
+                    cover: first_cover,
+                    jump_url: jump,
+                    bvid: String::new(),
+                    badge: art["label"].as_str().unwrap_or("专栏").to_string(),
+                });
+            }
+        } else if major_type == "MAJOR_TYPE_COMMON" {
+            let cm = &major["common"];
+            let title = cm["title"].as_str().unwrap_or("");
+            let desc = cm["desc"].as_str().unwrap_or("");
+            let jump = Self::normalize_jump_url(cm["jump_url"].as_str().unwrap_or(""));
+            let cover = self.proxy.dynamic_img_url(cm["cover"].as_str().unwrap_or(""));
+            if !title.is_empty() || !jump.is_empty() {
+                extra_cards.push(DynamicExtraCard {
+                    kind: "common".into(),
+                    title: if title.is_empty() { "外部链接卡片".into() } else { title.to_string() },
+                    desc: desc.to_string(),
+                    cover,
+                    jump_url: jump.clone(),
+                    bvid: Self::extract_bvid_from_str(&jump),
+                    badge: cm["badge"]["text"].as_str().unwrap_or("链接").to_string(),
+                });
+            }
+        } else if major_type == "MAJOR_TYPE_MUSIC" {
+            let mu = &major["music"];
+            let title = mu["title"].as_str().unwrap_or("音频");
+            extra_cards.push(DynamicExtraCard {
+                kind: "music".into(),
+                title: title.to_string(),
+                desc: mu["label"].as_str().unwrap_or("B站音频").to_string(),
+                cover: self.proxy.dynamic_img_url(mu["cover"].as_str().unwrap_or("")),
+                jump_url: Self::normalize_jump_url(mu["jump_url"].as_str().unwrap_or("")),
+                bvid: String::new(),
+                badge: "音频".into(),
+            });
+        } else if major_type == "MAJOR_TYPE_MEDIALIST" {
+            let ml = &major["medialist"];
+            extra_cards.push(DynamicExtraCard {
+                kind: "medialist".into(),
+                title: ml["title"].as_str().unwrap_or("播单/合集").to_string(),
+                desc: ml["sub_title"].as_str().unwrap_or("").to_string(),
+                cover: self.proxy.dynamic_img_url(ml["cover"].as_str().unwrap_or("")),
+                jump_url: Self::normalize_jump_url(ml["jump_url"].as_str().unwrap_or("")),
+                bvid: String::new(),
+                badge: ml["badge"]["text"].as_str().unwrap_or("播单").to_string(),
+            });
+        } else if major_type == "MAJOR_TYPE_COURSES" {
+            let cs = &major["courses"];
+            extra_cards.push(DynamicExtraCard {
+                kind: "courses".into(),
+                title: cs["title"].as_str().unwrap_or("课堂课程").to_string(),
+                desc: cs["desc"]
+                    .as_str()
+                    .or_else(|| cs["sub_title"].as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                cover: self.proxy.dynamic_img_url(cs["cover"].as_str().unwrap_or("")),
+                jump_url: Self::normalize_jump_url(cs["jump_url"].as_str().unwrap_or("")),
+                bvid: String::new(),
+                badge: cs["badge"]["text"].as_str().unwrap_or("课堂").to_string(),
+            });
+        } else if major_type == "MAJOR_TYPE_BLOCKED" {
+            let blk = &major["blocked"];
+            extra_cards.push(DynamicExtraCard {
+                kind: "blocked".into(),
+                title: blk["hint_message"]
+                    .as_str()
+                    .unwrap_or("充电专属 / 仅特定用户可见内容")
+                    .to_string(),
+                desc: blk["sub_title"].as_str().unwrap_or("点击前往 B 站网页端查看").to_string(),
+                cover: String::new(),
+                jump_url: Self::normalize_jump_url(blk["jump_url"].as_str().unwrap_or("")),
+                bvid: String::new(),
+                badge: "专属动态".into(),
+            });
         }
 
         let origin = if dtype == "DYNAMIC_TYPE_FORWARD" && item["orig"].is_object() {
@@ -990,6 +1328,19 @@ impl BiliClient {
                 .filter(|s| !s.is_empty())
                 .collect::<Vec<_>>()
                 .join(" · ");
+            if !extra_title.is_empty() {
+                extra_cards.push(DynamicExtraCard {
+                    kind: "reserve".into(),
+                    title: extra_title.clone(),
+                    desc: extra_desc.clone(),
+                    cover: String::new(),
+                    jump_url: Self::normalize_jump_url(
+                        res.get("jump_url").and_then(|v| v.as_str()).unwrap_or(""),
+                    ),
+                    bvid: String::new(),
+                    badge: "预约".into(),
+                });
+            }
         } else if let Some(vote) = additional["vote"].as_object() {
             extra_title = vote
                 .get("desc")
@@ -1001,14 +1352,147 @@ impl BiliClient {
                 .and_then(|v| v.as_u64())
                 .unwrap_or(0);
             extra_desc = format!("{} 人参与投票", join);
+            extra_cards.push(DynamicExtraCard {
+                kind: "vote".into(),
+                title: extra_title.clone(),
+                desc: extra_desc.clone(),
+                cover: String::new(),
+                jump_url: format!("https://t.bilibili.com/{}", id_str),
+                bvid: String::new(),
+                badge: "投票".into(),
+            });
+        } else if let Some(cm) = additional["common"].as_object() {
+            let title = cm.get("title").and_then(|v| v.as_str()).unwrap_or("");
+            let d1 = cm.get("desc1").and_then(|v| v.as_str()).unwrap_or("");
+            let d2 = cm.get("desc2").and_then(|v| v.as_str()).unwrap_or("");
+            let jump = Self::normalize_jump_url(
+                cm.get("jump_url").and_then(|v| v.as_str()).unwrap_or(""),
+            );
+            let cover = self.proxy.dynamic_img_url(
+                cm.get("cover").and_then(|v| v.as_str()).unwrap_or(""),
+            );
+            let badge = cm
+                .get("head_text")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("相关链接");
+            if !title.is_empty() || !jump.is_empty() {
+                extra_cards.push(DynamicExtraCard {
+                    kind: "common".into(),
+                    title: if title.is_empty() { "相关链接".into() } else { title.to_string() },
+                    desc: [d1, d2]
+                        .into_iter()
+                        .filter(|s| !s.is_empty())
+                        .collect::<Vec<_>>()
+                        .join(" · "),
+                    cover,
+                    jump_url: jump.clone(),
+                    bvid: Self::extract_bvid_from_str(&jump),
+                    badge: badge.to_string(),
+                });
+            }
+        } else if let Some(ugc) = additional["ugc"].as_object() {
+            let title = ugc.get("title").and_then(|v| v.as_str()).unwrap_or("相关视频");
+            let desc = ugc.get("desc_second").and_then(|v| v.as_str()).unwrap_or("");
+            let jump = Self::normalize_jump_url(
+                ugc.get("jump_url").and_then(|v| v.as_str()).unwrap_or(""),
+            );
+            let bvid = Self::extract_bvid_from_str(&jump);
+            let cover = self.proxy.img_url(
+                ugc.get("cover").and_then(|v| v.as_str()).unwrap_or(""),
+            );
+            extra_cards.push(DynamicExtraCard {
+                kind: "ugc".into(),
+                title: title.to_string(),
+                desc: desc.to_string(),
+                cover,
+                jump_url: jump,
+                bvid,
+                badge: ugc
+                    .get("duration")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("关联视频")
+                    .to_string(),
+            });
+        } else if let Some(goods) = additional["goods"].as_object() {
+            if let Some(items) = goods.get("items").and_then(|v| v.as_array()) {
+                for g in items.iter().take(2) {
+                    let name = g["name"].as_str().unwrap_or("");
+                    if name.is_empty() {
+                        continue;
+                    }
+                    let price = g["price"].as_str().unwrap_or("");
+                    let brief = g["brief"].as_str().unwrap_or("");
+                    let jump = Self::normalize_jump_url(g["jump_url"].as_str().unwrap_or(""));
+                    let cover = self.proxy.dynamic_img_url(g["cover"].as_str().unwrap_or(""));
+                    extra_cards.push(DynamicExtraCard {
+                        kind: "goods".into(),
+                        title: name.to_string(),
+                        desc: [price, brief]
+                            .into_iter()
+                            .filter(|s| !s.is_empty())
+                            .collect::<Vec<_>>()
+                            .join(" · "),
+                        cover,
+                        jump_url: jump,
+                        bvid: String::new(),
+                        badge: g["jump_desc"].as_str().unwrap_or("相关链接").to_string(),
+                    });
+                }
+            }
+        } else if let Some(upower) = additional["upower_lottery"].as_object() {
+            let title = upower
+                .get("title")
+                .and_then(|v| v.as_str())
+                .unwrap_or("充电互动抽奖");
+            let desc = upower
+                .get("desc")
+                .and_then(|v| v.get("text"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            extra_cards.push(DynamicExtraCard {
+                kind: "common".into(),
+                title: title.to_string(),
+                desc: desc.to_string(),
+                cover: String::new(),
+                jump_url: Self::normalize_jump_url(
+                    upower.get("jump_url").and_then(|v| v.as_str()).unwrap_or(""),
+                ),
+                bvid: String::new(),
+                badge: "充电活动".into(),
+            });
+        } else if let Some(m) = additional["match"].as_object() {
+            let title = m
+                .get("head_text")
+                .and_then(|v| v.as_str())
+                .unwrap_or("赛事卡片");
+            extra_cards.push(DynamicExtraCard {
+                kind: "common".into(),
+                title: title.to_string(),
+                desc: m
+                    .get("match_info")
+                    .and_then(|v| v.get("title"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                cover: String::new(),
+                jump_url: Self::normalize_jump_url(
+                    m.get("jump_url").and_then(|v| v.as_str()).unwrap_or(""),
+                ),
+                bvid: String::new(),
+                badge: "赛事".into(),
+            });
         }
 
         if text.is_empty()
+            && rich_nodes.is_empty()
             && images.is_empty()
             && video.is_none()
             && live_room.is_none()
             && origin.is_none()
             && extra_title.is_empty()
+            && extra_cards.is_empty()
         {
             return None;
         }
@@ -1023,6 +1507,7 @@ impl BiliClient {
             pub_action,
             text,
             emotes,
+            rich_nodes,
             images,
             video,
             bangumi_season_id,
@@ -1037,6 +1522,8 @@ impl BiliClient {
             comment_type: basic["comment_type"].as_u64().unwrap_or(17) as u32,
             extra_title,
             extra_desc,
+            extra_cards,
+            opus_url,
         })
     }
 
@@ -1273,10 +1760,22 @@ impl BiliClient {
             "https://api.bilibili.com/x/tag/archive/tags?bvid={}",
             urlencoding::encode(bvid)
         );
-        let (view_res, rel_res, tag_res) = tokio::join!(
+        let arc_rel_url = format!(
+            "https://api.bilibili.com/x/web-interface/archive/relation?bvid={}",
+            urlencoding::encode(bvid)
+        );
+        let logged_in = self.store.lock().await.is_logged_in();
+        let (view_res, rel_res, tag_res, arc_rel_res) = tokio::join!(
             self.get_json(&view_url),
             self.get_json(&rel_url),
-            self.get_json(&tag_url)
+            self.get_json(&tag_url),
+            async {
+                if logged_in {
+                    self.get_json(&arc_rel_url).await.ok()
+                } else {
+                    None
+                }
+            }
         );
         let view = view_res?;
         let data = &view["data"];
@@ -1382,6 +1881,36 @@ impl BiliClient {
             }
         });
 
+        let mut following = arc_rel_res
+            .as_ref()
+            .and_then(|r| r["data"]["attention"].as_bool())
+            .unwrap_or(false);
+        let liked = arc_rel_res
+            .as_ref()
+            .and_then(|r| r["data"]["like"].as_bool())
+            .unwrap_or(false);
+        let coined = arc_rel_res
+            .as_ref()
+            .and_then(|r| r["data"]["coin"].as_u64())
+            .map(|c| c > 0)
+            .unwrap_or(false);
+        let favorited = arc_rel_res
+            .as_ref()
+            .and_then(|r| r["data"]["favorite"].as_bool())
+            .unwrap_or(false);
+
+        // Fallback relation check when archive/relation didn't confirm attention (e.g., co-created videos)
+        if logged_in && !following && owner_mid > 0 {
+            let user_rel_url = format!("https://api.bilibili.com/x/relation?fid={}", owner_mid);
+            if let Ok(r) = self.get_json(&user_rel_url).await {
+                let attr = r["data"]["attribute"].as_u64().unwrap_or(0);
+                // Bilibili relation attribute: 2 = following, 6 = mutual following
+                if attr == 2 || attr == 6 {
+                    following = true;
+                }
+            }
+        }
+
         Ok(VideoDetail {
             bvid: data["bvid"].as_str().unwrap_or(bvid).to_string(),
             aid: data["aid"].as_u64().unwrap_or(0),
@@ -1403,6 +1932,10 @@ impl BiliClient {
             related,
             tags,
             ugc_season,
+            following,
+            liked,
+            coined,
+            favorited,
         })
     }
 
@@ -1961,31 +2494,15 @@ impl BiliClient {
             .unwrap_or_default()
     }
 
-    pub async fn fetch_subtitles(&self, bvid: &str, cid: u64) -> Vec<SubtitleCue> {
-        let Ok(json) = self
-            .get_wbi_json(
-                "https://api.bilibili.com/x/player/wbi/v2",
-                vec![
-                    ("bvid".into(), bvid.to_string()),
-                    ("cid".into(), cid.to_string()),
-                ],
-            )
-            .await
-        else {
-            return vec![];
-        };
-        let sub_url = json["data"]["subtitle"]["subtitles"]
-            .as_array()
-            .and_then(|arr| arr.first())
-            .and_then(|s| s["subtitle_url"].as_str())
-            .unwrap_or("");
-        if sub_url.is_empty() {
+    pub async fn fetch_subtitle_track(&self, url: &str) -> Vec<SubtitleCue> {
+        let trimmed = url.trim();
+        if trimmed.is_empty() {
             return vec![];
         }
-        let full = if sub_url.starts_with("//") {
-            format!("https:{}", sub_url)
+        let full = if trimmed.starts_with("//") {
+            format!("https:{}", trimmed)
         } else {
-            sub_url.to_string()
+            trimmed.to_string()
         };
         let Ok(sub_json) = self.get_json(&full).await else {
             return vec![];
@@ -2004,6 +2521,92 @@ impl BiliClient {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    pub async fn fetch_subtitle_bundle(&self, bvid: &str, cid: u64) -> SubtitleBundle {
+        let Ok(json) = self
+            .get_wbi_json(
+                "https://api.bilibili.com/x/player/wbi/v2",
+                vec![
+                    ("bvid".into(), bvid.to_string()),
+                    ("cid".into(), cid.to_string()),
+                ],
+            )
+            .await
+        else {
+            return SubtitleBundle {
+                tracks: vec![],
+                active_id: String::new(),
+                cues: vec![],
+            };
+        };
+
+        let mut tracks: Vec<SubtitleTrack> = json["data"]["subtitle"]["subtitles"]
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .enumerate()
+                    .filter_map(|(i, s)| {
+                        let raw_url = s["subtitle_url"].as_str().unwrap_or("");
+                        if raw_url.is_empty() {
+                            return None;
+                        }
+                        let url = if raw_url.starts_with("//") {
+                            format!("https:{}", raw_url)
+                        } else {
+                            raw_url.to_string()
+                        };
+                        let lan = s["lan"].as_str().unwrap_or("").to_string();
+                        let lan_doc = s["lan_doc"]
+                            .as_str()
+                            .filter(|v| !v.is_empty())
+                            .unwrap_or(&lan)
+                            .to_string();
+                        let id = s["id_str"]
+                            .as_str()
+                            .filter(|v| !v.is_empty())
+                            .map(|v| v.to_string())
+                            .unwrap_or_else(|| format!("sub-{}-{}", i, lan));
+                        let is_ai = lan.starts_with("ai-") || s["ai_type"].as_u64().unwrap_or(0) > 0;
+                        Some(SubtitleTrack {
+                            id,
+                            lan,
+                            lan_doc,
+                            url,
+                            is_ai,
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        // Prefer non-AI Chinese track first, then any track
+        tracks.sort_by_key(|t| {
+            let is_zh = t.lan.contains("zh");
+            match (is_zh, t.is_ai) {
+                (true, false) => 0,
+                (false, false) => 1,
+                (true, true) => 2,
+                (false, true) => 3,
+            }
+        });
+
+        let (active_id, cues) = if let Some(first) = tracks.first() {
+            let loaded = self.fetch_subtitle_track(&first.url).await;
+            (first.id.clone(), loaded)
+        } else {
+            (String::new(), vec![])
+        };
+
+        SubtitleBundle {
+            tracks,
+            active_id,
+            cues,
+        }
+    }
+
+    pub async fn fetch_subtitles(&self, bvid: &str, cid: u64) -> Vec<SubtitleCue> {
+        self.fetch_subtitle_bundle(bvid, cid).await.cues
     }
 
     pub async fn generate_ai_digest(
@@ -3408,10 +4011,23 @@ impl BiliClient {
         );
         let json = self.get_json(&url).await?;
         let d = &json["data"];
+        let uid = d["uid"].as_u64().unwrap_or(0);
         let desc = Self::strip_html_tags(d["description"].as_str().unwrap_or(""));
+
+        let mut is_following = false;
+        if uid > 0 && self.store.lock().await.is_logged_in() {
+            let rel_url = format!("https://api.bilibili.com/x/relation?fid={}", uid);
+            if let Ok(rel) = self.get_json(&rel_url).await {
+                let attr = rel["data"]["attribute"].as_u64().unwrap_or(0);
+                if attr == 2 || attr == 6 {
+                    is_following = true;
+                }
+            }
+        }
+
         Ok(LiveRoomDetail {
             room_id: d["room_id"].as_u64().unwrap_or(room_id),
-            uid: d["uid"].as_u64().unwrap_or(0),
+            uid,
             title: d["title"].as_str().unwrap_or("").to_string(),
             description: desc.trim().to_string(),
             tags: d["tags"].as_str().unwrap_or("").to_string(),
@@ -3419,6 +4035,7 @@ impl BiliClient {
             attention: d["attention"].as_u64().unwrap_or(0),
             online: d["online"].as_u64().unwrap_or(0),
             live_time: d["live_time"].as_str().unwrap_or("").to_string(),
+            is_following,
         })
     }
 
@@ -4641,70 +5258,121 @@ impl BiliClient {
             }
         }
 
+        let mut best_current_qn = req_qn;
+        let mut best_qualities: Vec<QualityOption> = Vec::new();
+        let mut lines: Vec<LiveLineOption> = Vec::new();
+        let mut seen_urls = std::collections::HashSet::new();
+
         for protocol in ["http_hls", "http_stream"] {
-            if let Some(st) = streams
+            let Some(st) = streams
                 .iter()
                 .find(|s| s["protocol_name"].as_str() == Some(protocol))
-            {
-                if let Some(formats) = st["format"].as_array() {
-                    for fmt in formats {
-                        if let Some(codecs) = fmt["codec"].as_array() {
-                            if let Some(codec) = codecs.first() {
-                                let base_url = codec["base_url"].as_str().unwrap_or("");
-                                let current_qn = codec["current_qn"].as_u64().unwrap_or(req_qn);
-                                let mut qualities: Vec<QualityOption> = codec["accept_qn"]
-                                    .as_array()
-                                    .map(|arr| {
-                                        arr.iter()
-                                            .filter_map(|v| v.as_u64())
-                                            .map(|q| QualityOption {
-                                                qn: q,
-                                                label: qn_desc_map
-                                                    .get(&q)
-                                                    .cloned()
-                                                    .unwrap_or_else(|| match q {
-                                                        10000 => "原画".into(),
-                                                        400 => "蓝光".into(),
-                                                        250 => "超清".into(),
-                                                        150 => "高清".into(),
-                                                        _ => format!("{}P", q),
-                                                    }),
-                                            })
-                                            .collect()
+            else {
+                continue;
+            };
+            let Some(formats) = st["format"].as_array() else {
+                continue;
+            };
+            for fmt in formats {
+                let fmt_name = fmt["format_name"].as_str().unwrap_or("");
+                let Some(codecs) = fmt["codec"].as_array() else {
+                    continue;
+                };
+                if let Some(codec) = codecs.first() {
+                    let base_url = codec["base_url"].as_str().unwrap_or("");
+                    if base_url.is_empty() {
+                        continue;
+                    }
+                    let current_qn = codec["current_qn"].as_u64().unwrap_or(req_qn);
+                    if best_qualities.is_empty() {
+                        best_current_qn = current_qn;
+                        let mut qualities: Vec<QualityOption> = codec["accept_qn"]
+                            .as_array()
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(|v| v.as_u64())
+                                    .map(|q| QualityOption {
+                                        qn: q,
+                                        label: qn_desc_map
+                                            .get(&q)
+                                            .cloned()
+                                            .unwrap_or_else(|| match q {
+                                                10000 => "原画".into(),
+                                                400 => "蓝光".into(),
+                                                250 => "超清".into(),
+                                                150 => "高清".into(),
+                                                _ => format!("{}P", q),
+                                            }),
                                     })
-                                    .unwrap_or_default();
-                                if qualities.is_empty() {
-                                    qualities.push(QualityOption {
-                                        qn: current_qn,
-                                        label: "原画".into(),
-                                    });
-                                }
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        if qualities.is_empty() {
+                            qualities.push(QualityOption {
+                                qn: current_qn,
+                                label: "原画".into(),
+                            });
+                        }
+                        best_qualities = qualities;
+                    }
 
-                                if let Some(info) =
-                                    codec["url_info"].as_array().and_then(|u| u.first())
-                                {
-                                    let host = info["host"].as_str().unwrap_or("");
-                                    let extra = info["extra"].as_str().unwrap_or("");
-                                    if !host.is_empty() && !base_url.is_empty() {
-                                        let full = format!("{}{}{}", host, base_url, extra);
-                                        let stream_url = if protocol == "http_hls" {
-                                            self.proxy.hls_url(&full)
-                                        } else {
-                                            self.proxy.media_url(&full)
-                                        };
-                                        return Ok(LivePlayInfo {
-                                            room_id,
-                                            stream_url,
-                                            current_qn,
-                                            qualities,
-                                        });
-                                    }
+                    if let Some(url_infos) = codec["url_info"].as_array() {
+                        for info in url_infos {
+                            let host = info["host"].as_str().unwrap_or("");
+                            let extra = info["extra"].as_str().unwrap_or("");
+                            if host.is_empty() {
+                                continue;
+                            }
+                            let full = format!("{}{}{}", host, base_url, extra);
+                            if !seen_urls.insert(full.clone()) {
+                                continue;
+                            }
+                            let (proto_tag, stream_url) = if protocol == "http_hls" {
+                                ("hls", self.proxy.hls_url(&full))
+                            } else {
+                                ("flv", self.proxy.media_url(&full))
+                            };
+                            let idx = lines.len() + 1;
+                            let proto_label = if protocol == "http_hls" {
+                                if fmt_name == "fmp4" {
+                                    "HLS-fMP4"
+                                } else {
+                                    "HLS"
                                 }
+                            } else {
+                                "FLV"
+                            };
+                            let name = if idx == 1 {
+                                format!("主线 · {}", proto_label)
+                            } else {
+                                format!("线路 {} · {}", idx, proto_label)
+                            };
+                            lines.push(LiveLineOption {
+                                name,
+                                stream_url,
+                                protocol: proto_tag.to_string(),
+                                host: host
+                                    .trim_start_matches("https://")
+                                    .trim_start_matches("http://")
+                                    .to_string(),
+                            });
+                            if lines.len() >= 8 {
+                                break;
                             }
                         }
                     }
                 }
             }
+        }
+
+        if let Some(first) = lines.first() {
+            return Ok(LivePlayInfo {
+                room_id,
+                stream_url: first.stream_url.clone(),
+                current_qn: best_current_qn,
+                qualities: best_qualities,
+                lines,
+            });
         }
         Err("未找到可用的直播流地址".into())
     }

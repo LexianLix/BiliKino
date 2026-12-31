@@ -122,6 +122,24 @@ fn default_sub_lang() -> String {
 fn default_ext_player() -> String {
     "mpv".to_string()
 }
+fn default_volume() -> f64 {
+    0.85
+}
+fn default_sub_font_size() -> u32 {
+    18
+}
+fn default_sub_bottom_offset() -> u32 {
+    72
+}
+fn default_live_dm_opacity() -> f64 {
+    0.90
+}
+fn default_live_dm_font_size() -> u32 {
+    18
+}
+fn default_live_qn() -> u64 {
+    10000
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WatchSessionEntry {
@@ -238,7 +256,7 @@ pub struct UserPreferences {
     pub audio_profile: String,    // "normal" | "night" | "voice"
     #[serde(default = "default_video_filter")]
     pub video_filter: String,     // "normal" | "vivid" | "soft" | "dim"
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub subtitle_on_video: bool,
     #[serde(default = "default_wallpaper")]
     pub wallpaper: String,        // "none" | "pure" | "custom"
@@ -330,6 +348,32 @@ pub struct UserPreferences {
     pub preferred_external_player: String, // "mpv" | "potplayer" | "custom"
     #[serde(default)]
     pub external_player_path: String,
+    #[serde(default = "default_volume")]
+    pub player_volume: f64, // 0.0 .. 1.0 (remembered across videos & live)
+    #[serde(default)]
+    pub player_muted: bool,
+    #[serde(default = "default_sub_font_size")]
+    pub subtitle_font_size: u32, // 14 .. 30
+    #[serde(default = "default_sub_bottom_offset")]
+    pub subtitle_bottom_offset: u32, // 24 .. 180
+    #[serde(default = "default_true")]
+    pub live_danmaku_enabled: bool,
+    #[serde(default = "default_live_dm_opacity")]
+    pub live_danmaku_opacity: f64, // 0.25 .. 1.0
+    #[serde(default = "default_live_dm_font_size")]
+    pub live_danmaku_font_size: u32, // 14 .. 28
+    #[serde(default = "default_one")]
+    pub live_danmaku_speed: f64, // 0.6 .. 1.6
+    #[serde(default = "default_danmaku_area")]
+    pub live_danmaku_area: f64, // 0.25 | 0.5 | 0.75 | 1.0
+    #[serde(default)]
+    pub live_danmaku_blocked_words: String,
+    #[serde(default)]
+    pub live_hide_gifts: bool,
+    #[serde(default = "default_true")]
+    pub live_low_latency: bool,
+    #[serde(default = "default_live_qn")]
+    pub live_default_qn: u64,
 }
 
 impl Default for UserPreferences {
@@ -355,7 +399,7 @@ impl Default for UserPreferences {
             danmaku_area: 0.75,
             audio_profile: "normal".to_string(),
             video_filter: "normal".to_string(),
-            subtitle_on_video: true,
+            subtitle_on_video: false,
             wallpaper: "none".to_string(),
             custom_wallpaper: String::new(),
             backdrop_mode: "acrylic".to_string(),
@@ -401,6 +445,19 @@ impl Default for UserPreferences {
             danmaku_smart_mask: true,
             preferred_external_player: "mpv".to_string(),
             external_player_path: String::new(),
+            player_volume: 0.85,
+            player_muted: false,
+            subtitle_font_size: 18,
+            subtitle_bottom_offset: 72,
+            live_danmaku_enabled: true,
+            live_danmaku_opacity: 0.90,
+            live_danmaku_font_size: 18,
+            live_danmaku_speed: 1.0,
+            live_danmaku_area: 0.75,
+            live_danmaku_blocked_words: String::new(),
+            live_hide_gifts: false,
+            live_low_latency: true,
+            live_default_qn: 10000,
         }
     }
 }
@@ -570,7 +627,7 @@ impl StateStore {
             safe_prefs.custom_wallpaper.clear();
         }
         let bundle = BackupBundle {
-            version: "1.2.0".to_string(),
+            version: env!("CARGO_PKG_VERSION").to_string(),
             prefs: safe_prefs,
             bookmarks: self.state.bookmarks.clone(),
             episode_resume: self.state.episode_resume.clone(),
