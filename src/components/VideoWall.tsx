@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   Clock,
   RotateCw,
@@ -44,8 +45,40 @@ export const ALL_PARTITIONS = [
   { rid: 181, label: "影视" },
 ];
 
+const MAX_SHOT_CACHE = 160;
+const MAX_PREVIEW_CACHE = 120;
+const PREVIEW_TTL_MS = 45 * 60 * 1000; // 45 min TTL so expired Bilibili signed CDN tokens auto-refresh
+
 const shotCache = new Map<string, VideoshotData | null>();
-const hoverPreviewCache = new Map<string, string | null>();
+const hoverPreviewCache = new Map<string, { url: string | null; ts: number }>();
+
+function setShotCache(key: string, val: VideoshotData | null) {
+  if (shotCache.has(key)) shotCache.delete(key);
+  else if (shotCache.size >= MAX_SHOT_CACHE) {
+    const oldest = shotCache.keys().next().value;
+    if (oldest !== undefined) shotCache.delete(oldest);
+  }
+  shotCache.set(key, val);
+}
+
+function getPreviewCache(key: string): string | null | undefined {
+  const entry = hoverPreviewCache.get(key);
+  if (!entry) return undefined;
+  if (Date.now() - entry.ts > PREVIEW_TTL_MS) {
+    hoverPreviewCache.delete(key);
+    return undefined;
+  }
+  return entry.url;
+}
+
+function setPreviewCache(key: string, url: string | null) {
+  if (hoverPreviewCache.has(key)) hoverPreviewCache.delete(key);
+  else if (hoverPreviewCache.size >= MAX_PREVIEW_CACHE) {
+    const oldest = hoverPreviewCache.keys().next().value;
+    if (oldest !== undefined) hoverPreviewCache.delete(oldest);
+  }
+  hoverPreviewCache.set(key, { url, ts: Date.now() });
+}
 
 function useHoverVideoPreview(
   enabled: boolean,
@@ -73,17 +106,17 @@ function useHoverVideoPreview(
     if (timerRef.current) window.clearTimeout(timerRef.current);
     timerRef.current = window.setTimeout(async () => {
       if (!activeRef.current) return;
-      if (hoverPreviewCache.has(bvid)) {
-        const cached = hoverPreviewCache.get(bvid);
+      const cached = getPreviewCache(bvid);
+      if (cached !== undefined) {
         if (activeRef.current && cached) setPreviewUrl(cached);
         return;
       }
       try {
         const url = await api.getHoverPreviewUrl(bvid, cid);
-        hoverPreviewCache.set(bvid, url || null);
+        setPreviewCache(bvid, url || null);
         if (activeRef.current && url) setPreviewUrl(url);
       } catch {
-        hoverPreviewCache.set(bvid, null);
+        setPreviewCache(bvid, null);
       }
     }, 950);
   };
@@ -114,7 +147,7 @@ function useHoverVideoshot(bvid: string, cid: number, duration: number) {
     if (loadingRef.current || !cid) return;
     loadingRef.current = true;
     data = await api.getVideoshot(bvid, cid).catch(() => null);
-    shotCache.set(bvid, data);
+    setShotCache(bvid, data);
     loadingRef.current = false;
     if (data && data.images.length > 0) setShot(data);
   };
@@ -743,8 +776,8 @@ export function VideoWall({
 
   const openContextMenu = (e: React.MouseEvent, video: VideoCard) => {
     e.preventDefault();
-    const menuW = 228;
-    const menuH = 310;
+    const menuW = 232;
+    const menuH = 400;
     const x = Math.min(e.clientX, window.innerWidth - menuW - 12);
     const y = Math.min(e.clientY, window.innerHeight - menuH - 12);
     setCtxMenu({ x: Math.max(12, x), y: Math.max(12, y), video });
@@ -977,13 +1010,14 @@ export function VideoWall({
         </div>
       )}
 
-      {/* Floating Liquid Glass Large-R Right-Click Context Menu */}
-      {ctxMenu && (
-        <div
-          onMouseDown={(e) => e.stopPropagation()}
-          style={{ left: ctxMenu.x, top: ctxMenu.y }}
-          className="lg-popover fixed z-50 w-56 rounded-[22px] p-2 space-y-0.5 text-[12.5px]"
-        >
+      {/* Floating Liquid Glass Large-R Right-Click Context Menu (Root Portal z-[9990]) */}
+      {ctxMenu &&
+        createPortal(
+          <div
+            onMouseDown={(e) => e.stopPropagation()}
+            style={{ left: ctxMenu.x, top: ctxMenu.y }}
+            className="lg-popover fixed z-[9990] w-56 rounded-[22px] p-2 space-y-0.5 text-[12.5px]"
+          >
           {onOpenInTab && (
             <button
               onClick={() => {
@@ -1121,8 +1155,9 @@ export function VideoWall({
               <span className="truncate">屏蔽此 UP 主</span>
             </button>
           )}
-        </div>
-      )}
+          </div>,
+          document.body,
+        )}
     </div>
   );
 }

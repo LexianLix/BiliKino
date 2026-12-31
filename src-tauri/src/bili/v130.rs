@@ -910,15 +910,43 @@ pub async fn download_and_launch_update(
         return Err(last_err);
     }
 
-    emit_prog(100, 0, 0, "校验通过，正在启动升级安装程序…", true, "");
+    emit_prog(
+        100,
+        0,
+        0,
+        "校验通过，即将自动原地覆盖升级并重启新版…",
+        true,
+        "",
+    );
 
-    std::process::Command::new(&target)
-        .spawn()
-        .map_err(|e| format!("启动升级程序失败: {}", e))?;
+    // Launch NSIS installer after a brief 1.5s delay so current bilikino.exe fully releases
+    // file locks first, then silently overwrites in-place (/P /UPDATE /R) without any
+    // uninstall prompt and auto-relaunches the upgraded BiliKino!
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        let setup_str = target.to_string_lossy().replace('"', "");
+        let cmd_script = format!(
+            "ping 127.0.0.1 -n 2 > nul & start \"\" \"{}\" /P /UPDATE /R",
+            setup_str
+        );
+        std::process::Command::new("cmd")
+            .args(["/C", &cmd_script])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|e| format!("启动升级程序失败: {}", e))?;
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        std::process::Command::new(&target)
+            .spawn()
+            .map_err(|e| format!("启动升级程序失败: {}", e))?;
+    }
 
     let app_exit = app.clone();
     tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(std::time::Duration::from_millis(900)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
         app_exit.exit(0);
     });
 

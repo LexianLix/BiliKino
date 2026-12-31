@@ -20,6 +20,8 @@ export function WhisperMessagesPanel() {
   const [sending, setSending] = useState(false);
   const [emoteOpen, setEmoteOpen] = useState(false);
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const activeIdRef = useRef<number | null>(null);
+  activeIdRef.current = active?.talker_id ?? null;
 
   const loadSessions = useCallback(() => {
     setLoadingSessions(true);
@@ -28,18 +30,25 @@ export function WhisperMessagesPanel() {
       .getWhisperSessions()
       .then((list) => {
         setSessions(list);
-        if (list.length > 0 && !active) {
-          setActive(list[0]);
+        if (list.length > 0 && activeIdRef.current === null) {
+          const first = list[0];
+          setActive(first);
+          if (first.unread_count > 0) {
+            setSessions((prev) =>
+              prev.map((s) =>
+                s.talker_id === first.talker_id ? { ...s, unread_count: 0 } : s,
+              ),
+            );
+          }
         }
       })
       .catch((e) => setError(String(e)))
       .finally(() => setLoadingSessions(false));
-  }, [active]);
+  }, []);
 
   useEffect(() => {
     loadSessions();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [loadSessions]);
 
   const loadMessages = useCallback(async (sess: WhisperSession) => {
     setLoadingMsgs(true);
@@ -137,7 +146,18 @@ export function WhisperMessagesPanel() {
             <button
               key={s.talker_id}
               type="button"
-              onClick={() => setActive(s)}
+              onClick={() => {
+                setActive(s);
+                if (s.unread_count > 0) {
+                  setSessions((prev) =>
+                    prev.map((item) =>
+                      item.talker_id === s.talker_id
+                        ? { ...item, unread_count: 0 }
+                        : item,
+                    ),
+                  );
+                }
+              }}
               className={`w-full p-2 rounded-[14px] flex items-center gap-2 text-left transition-colors pressable ${
                 isCur ? "lg-accent-btn" : "hover:bg-[var(--surface-hover)]"
               }`}

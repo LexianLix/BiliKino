@@ -91,6 +91,8 @@ export function LibraryView({
   const [muxingBvid, setMuxingBvid] = useState<string | null>(null);
   const [bookmarks, setBookmarks] = useState<VideoBookmark[]>([]);
   const [followings, setFollowings] = useState<UpSearchItem[]>([]);
+  const [followingPage, setFollowingPage] = useState(1);
+  const [followingHasMore, setFollowingHasMore] = useState(false);
   const [followingTags, setFollowingTags] = useState<FollowingTag[]>([]);
   const [selectedTagId, setSelectedTagId] = useState<number | null>(null);
   const [creatingFav, setCreatingFav] = useState(false);
@@ -130,13 +132,18 @@ export function LibraryView({
       initialSection === "history" ||
       initialSection === "watch_later" ||
       initialSection === "offline" ||
-      initialSection === "stats"
+      initialSection === "stats" ||
+      initialSection === "bookmarks"
     ) {
       setSection(initialSection);
-    } else if (initialSection === "fav" && folders.length > 0) {
+    }
+  }, [initialSection]);
+
+  useEffect(() => {
+    if (initialSection === "fav" && folders.length > 0 && !section.startsWith("fav:")) {
       setSection(`fav:${folders[0].id}`);
     }
-  }, [initialSection, folders]);
+  }, [initialSection, folders, section]);
 
   const loadSection = useCallback(
     async (append = false) => {
@@ -194,16 +201,22 @@ export function LibraryView({
               : list,
           );
         } else if (section === "following") {
+          const nextPage = append ? followingPage + 1 : 1;
           const list =
             selectedTagId !== null
-              ? await api.getFollowingsByTag(selectedTagId, 1)
-              : await api.getFollowings(1);
+              ? await api.getFollowingsByTag(selectedTagId, nextPage)
+              : await api.getFollowings(nextPage);
           const kw = keyword.trim().toLowerCase();
-          setFollowings(
-            kw
-              ? list.filter((u) => u.uname.toLowerCase().includes(kw))
-              : list,
-          );
+          const filtered = kw
+            ? list.filter((u) => u.uname.toLowerCase().includes(kw))
+            : list;
+          setFollowings((prev) => {
+            if (!append) return filtered;
+            const seen = new Set(prev.map((u) => u.mid));
+            return [...prev, ...filtered.filter((u) => !seen.has(u.mid))];
+          });
+          setFollowingPage(nextPage);
+          setFollowingHasMore(list.length >= 40);
         } else if (section.startsWith("fav:")) {
           const fid = Number(section.slice(4));
           const nextPage = append ? favPage + 1 : 1;
@@ -230,6 +243,7 @@ export function LibraryView({
       historyCursor.maxOid,
       historyCursor.viewAt,
       favPage,
+      followingPage,
     ],
   );
 
@@ -367,6 +381,7 @@ export function LibraryView({
 
   const hasAutoMore =
     (section === "history" && historyCursor.hasMore) ||
+    (section === "following" && followingHasMore) ||
     (section.startsWith("fav:") && favHasMore);
 
   const loadMoreRef = useRef<() => void>(() => {});
@@ -387,7 +402,14 @@ export function LibraryView({
     );
     obs.observe(el);
     return () => obs.disconnect();
-  }, [hasAutoMore, loading, loadingMore, historyItems.length, favMedias.length]);
+  }, [
+    hasAutoMore,
+    loading,
+    loadingMore,
+    historyItems.length,
+    favMedias.length,
+    followings.length,
+  ]);
 
   const toVideoCard = (h: LocalHistoryItem): VideoCard => ({
     bvid: h.bvid,
