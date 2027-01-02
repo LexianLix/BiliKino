@@ -919,23 +919,37 @@ pub async fn download_and_launch_update(
         "",
     );
 
-    // Launch NSIS installer after a brief 1.5s delay so current bilikino.exe fully releases
-    // file locks first, then silently overwrites in-place (/P /UPDATE /R) without any
-    // uninstall prompt and auto-relaunches the upgraded BiliKino!
+    // Wait for our exact PID to exit cleanly and release file locks, then launch the NSIS
+    // installer directly with /P /UPDATE /R (silent passive in-place overwrite + auto-relaunch).
+    // Note: Never pass quoted `start "" "..."` through `cmd /C` via `Command::args` on Windows,
+    // because Rust escapes `"` to `\"` which cmd.exe misparses as path `\\`.
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x08000000;
-        let setup_str = target.to_string_lossy().replace('"', "");
-        let cmd_script = format!(
-            "ping 127.0.0.1 -n 2 > nul & start \"\" \"{}\" /P /UPDATE /R",
-            setup_str
+        let pid = std::process::id();
+        let setup_escaped = target.to_string_lossy().replace('\'', "''");
+        let ps_script = format!(
+            "Wait-Process -Id {} -Timeout 15 -ErrorAction SilentlyContinue; Start-Process -FilePath '{}' -ArgumentList '/P','/UPDATE','/R'",
+            pid, setup_escaped
         );
-        std::process::Command::new("cmd")
-            .args(["/C", &cmd_script])
+        let launched = std::process::Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
+                "-Command",
+                &ps_script,
+            ])
             .creation_flags(CREATE_NO_WINDOW)
-            .spawn()
-            .map_err(|e| format!("启动升级程序失败: {}", e))?;
+            .spawn();
+        if launched.is_err() {
+            std::process::Command::new(&target)
+                .args(["/P", "/UPDATE", "/R"])
+                .spawn()
+                .map_err(|e| format!("启动升级程序失败: {}", e))?;
+        }
     }
     #[cfg(not(target_os = "windows"))]
     {
