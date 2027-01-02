@@ -9,9 +9,14 @@ import {
   UserRound,
   RotateCw,
   Tag,
+  FastForward,
 } from "lucide-react";
 import { toast } from "sonner";
-import { api, type WatchAnalyticsSummary } from "../lib/api";
+import {
+  api,
+  type SponsorStats,
+  type WatchAnalyticsSummary,
+} from "../lib/api";
 
 interface WatchStatsViewProps {
   onOpenUpSpace: (mid: number, fallbackName?: string) => void;
@@ -26,11 +31,19 @@ function formatHoursMin(mins: number): string {
 
 export function WatchStatsView({ onOpenUpSpace }: WatchStatsViewProps) {
   const [data, setData] = useState<WatchAnalyticsSummary | null>(null);
+  const [sponsorStats, setSponsorStats] = useState<SponsorStats>({
+    total_saved_seconds: 0,
+    total_skipped_count: 0,
+  });
   const [loading, setLoading] = useState(true);
   const [exporting, setExporting] = useState(false);
 
   const load = useCallback(() => {
     setLoading(true);
+    api
+      .getSponsorStats()
+      .then(setSponsorStats)
+      .catch(() => {});
     api
       .getWatchAnalytics()
       .then(setData)
@@ -268,8 +281,8 @@ export function WatchStatsView({ onOpenUpSpace }: WatchStatsViewProps) {
         </div>
       </div>
 
-      {/* Top 4 KPI Bento Cards */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+      {/* Top 5 KPI Bento Cards (including SponsorBlock Time Saved!) */}
+      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3.5">
         {[
           {
             icon: Clock,
@@ -294,6 +307,15 @@ export function WatchStatsView({ onOpenUpSpace }: WatchStatsViewProps) {
             label: "连续打卡",
             value: `${data.streak_days} 天`,
             sub: data.streak_days >= 3 ? "沉浸观影状态极佳" : "今天看一部打卡吧",
+          },
+          {
+            icon: FastForward,
+            label: "空降省下时间",
+            value:
+              sponsorStats.total_saved_seconds >= 60
+                ? formatHoursMin(Math.round(sponsorStats.total_saved_seconds / 60))
+                : `${sponsorStats.total_saved_seconds} 秒`,
+            sub: `SponsorBlock 已跳过 ${sponsorStats.total_skipped_count} 次恰饭`,
           },
         ].map((card) => {
           const Icon = card.icon;

@@ -323,21 +323,23 @@ export function CommandPalette({
                       active ? "lg-lens" : ""
                     }`}
                     style={{
-                      color: active ? "var(--surface-active-fg)" : "var(--fg)",
+                      color: active ? "var(--lens-fg)" : "var(--fg)",
                     }}
                   >
                     <span className="relative z-10 flex items-center gap-2.5 min-w-0">
-                      <span
-                        className="opacity-75 shrink-0"
-                        style={{ color: active ? "var(--brand-ink)" : undefined }}
-                      >
+                      <span className="opacity-80 shrink-0">
                         {item.icon}
                       </span>
                       <span className="truncate font-medium">{item.label}</span>
                     </span>
                     <span
                       className="relative z-10 text-[11px] shrink-0"
-                      style={{ color: "var(--fg-muted)" }}
+                      style={{
+                        color: active
+                          ? "var(--lens-fg)"
+                          : "var(--fg-muted)",
+                        opacity: active ? 0.72 : 1,
+                      }}
                     >
                       {item.hint || item.group}
                     </span>

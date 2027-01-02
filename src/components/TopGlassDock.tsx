@@ -14,7 +14,6 @@ import {
   X,
   Coins,
   Focus,
-  Image as ImageIcon,
   CornerDownLeft,
   Bell,
   Download,
@@ -32,6 +31,9 @@ import {
   BellRing,
   Mail,
   HardDrive,
+  Ghost,
+  Undo2,
+  RotateCw,
 } from "lucide-react";
 import { WhisperMessagesPanel } from "./WhisperMessagesPanel";
 import { BiliKinoMark } from "./BiliKinoMark";
@@ -110,21 +112,29 @@ interface TopGlassDockProps {
   inPlayer: boolean;
   contextLabel?: string;
   canGoBack: boolean;
+  backTooltip?: string;
   onGoBack: () => void;
   videoTabs?: VideoTabItem[];
+  closedTabsCount?: number;
   onSwitchVideoTab?: (id: string) => void;
   onCloseVideoTab?: (id: string) => void;
+  onCloseAllVideoTabs?: () => void;
+  onReopenClosedTab?: () => void;
   onPopoutVideoTab?: (id: string) => void;
+  ghostMode?: boolean;
+  onToggleGhostMode?: () => void;
   specialCareCount?: number;
   hasUpdate?: boolean;
   onOpenUpdate?: () => void;
   searchQuery: string;
   onSubmitSearch: (kw: string) => void;
   searchInputRef?: React.RefObject<HTMLInputElement | null>;
+  showRefresh?: boolean;
+  refreshTooltip?: string;
+  onRefresh?: () => void;
+  refreshing?: boolean;
   theme: "dark" | "light";
   onToggleTheme: () => void;
-  hasWallpaper: boolean;
-  onPickWallpaper: () => void;
   profile: UserProfile | null;
   accounts?: PublicAccountInfo[];
   onSwitchAccount?: (mid: number) => void;
@@ -165,21 +175,29 @@ export function TopGlassDock({
   inPlayer,
   contextLabel,
   canGoBack,
+  backTooltip = "返回",
   onGoBack,
   videoTabs = [],
+  closedTabsCount = 0,
   onSwitchVideoTab,
   onCloseVideoTab,
+  onCloseAllVideoTabs,
+  onReopenClosedTab,
   onPopoutVideoTab,
+  ghostMode = false,
+  onToggleGhostMode,
   specialCareCount = 0,
   hasUpdate = false,
   onOpenUpdate,
   searchQuery,
   onSubmitSearch,
   searchInputRef,
+  showRefresh = false,
+  refreshTooltip = "刷新当前页面 (F5)",
+  onRefresh,
+  refreshing = false,
   theme,
   onToggleTheme,
-  hasWallpaper,
-  onPickWallpaper,
   profile,
   accounts = [],
   onSwitchAccount,
@@ -305,15 +323,11 @@ export function TopGlassDock({
             <div className="flex items-center gap-2 min-w-0 shrink-0">
               <button
                 onClick={onGoBack}
-                title="返回"
+                title={backTooltip}
                 className="lg-orb w-10 h-10 rounded-full flex items-center justify-center pressable shrink-0"
                 style={{ color: "var(--fg)" }}
               >
-                <ChevronLeft
-                  size={19}
-                  strokeWidth={2.1}
-                  className="relative z-10"
-                />
+                <ChevronLeft size={19} strokeWidth={2.1} className="relative z-10" />
               </button>
               {contextLabel && videoTabs.length <= 1 && (
                 <div className="lg-capsule h-10 px-4 rounded-full flex items-center max-w-[260px] min-w-0">
@@ -330,7 +344,7 @@ export function TopGlassDock({
               className="lg-capsule h-10 pl-2 pr-3.5 rounded-full flex items-center gap-2 pressable shrink-0"
             >
               <BiliKinoMark
-                size={26}
+                size={25}
                 className="relative z-10 rounded-[7px] shrink-0"
               />
               <span className="relative z-10 text-[13.5px] font-bold tracking-[-0.02em]">
@@ -339,72 +353,99 @@ export function TopGlassDock({
             </button>
           )}
 
-          {/* Multi-Tab Video Pill Strip (middle-click / Ctrl+Click opens background tabs!) */}
-          {videoTabs.length > 0 && onSwitchVideoTab && onCloseVideoTab && (
-            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar min-w-0 py-1">
-              {videoTabs.map((vt) => (
-                <div
-                  key={vt.id}
-                  onClick={() => onSwitchVideoTab(vt.id)}
-                  onAuxClick={(e) => {
-                    if (e.button === 1) {
-                      e.preventDefault();
-                      onCloseVideoTab(vt.id);
-                    }
-                  }}
-                  title={`${vt.title}（点击切换，中键关闭）`}
-                  className={`h-9 pl-2 pr-1.5 rounded-full flex items-center gap-1.5 cursor-pointer shrink-0 max-w-[172px] transition-all ${
-                    vt.active ? "lg-lens" : "lg-capsule opacity-85 hover:opacity-100"
-                  }`}
-                >
-                  {vt.cover ? (
-                    <img
-                      src={vt.cover}
-                      alt=""
-                      className="relative z-10 w-5 h-5 rounded-full object-cover shrink-0"
-                    />
-                  ) : (
-                    <span
-                      className="relative z-10 w-2 h-2 rounded-full shrink-0"
-                      style={{ background: "var(--brand)" }}
-                    />
-                  )}
-                  <span className="relative z-10 text-[12px] font-medium truncate">
-                    {vt.title}
-                  </span>
-                  {onPopoutVideoTab && (
+          {/* Multi-Tab Floating Video Pill Strip */}
+          {(videoTabs.length > 0 || closedTabsCount > 0) &&
+            onSwitchVideoTab &&
+            onCloseVideoTab && (
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar min-w-0 py-1">
+                {videoTabs.map((vt) => (
+                  <div
+                    key={vt.id}
+                    onClick={() => onSwitchVideoTab(vt.id)}
+                    onAuxClick={(e) => {
+                      if (e.button === 1) {
+                        e.preventDefault();
+                        onCloseVideoTab(vt.id);
+                      }
+                    }}
+                    title={`${vt.title}（点击切换，中键关闭）`}
+                    className={`h-9 pl-2 pr-1.5 rounded-full flex items-center gap-1.5 cursor-pointer shrink-0 max-w-[172px] transition-all ${
+                      vt.active
+                        ? "lg-lens"
+                        : "lg-capsule opacity-85 hover:opacity-100"
+                    }`}
+                    style={{ color: vt.active ? "var(--lens-fg)" : "var(--fg)" }}
+                  >
+                    {vt.cover ? (
+                      <img
+                        src={vt.cover}
+                        alt=""
+                        className="relative z-10 w-5 h-5 rounded-full object-cover shrink-0"
+                      />
+                    ) : (
+                      <span
+                        className="relative z-10 w-2 h-2 rounded-full shrink-0"
+                        style={{ background: "var(--fg)" }}
+                      />
+                    )}
+                    <span className="relative z-10 text-[12px] font-medium truncate">
+                      {vt.title}
+                    </span>
+                    {onPopoutVideoTab && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onPopoutVideoTab(vt.id);
+                        }}
+                        title="拆出为独立液态玻璃小窗"
+                        className="relative z-10 w-5 h-5 rounded-full flex items-center justify-center hover:bg-[var(--surface-hover)] shrink-0"
+                        style={{ color: "var(--fg-muted)" }}
+                      >
+                        <ExternalLink size={10.5} />
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation();
-                        onPopoutVideoTab(vt.id);
+                        onCloseVideoTab(vt.id);
                       }}
-                      title="拆出为独立液态玻璃小窗"
+                      title="关闭标签"
                       className="relative z-10 w-5 h-5 rounded-full flex items-center justify-center hover:bg-[var(--surface-hover)] shrink-0"
                       style={{ color: "var(--fg-muted)" }}
                     >
-                      <ExternalLink size={10.5} />
+                      <X size={11} />
                     </button>
-                  )}
+                  </div>
+                ))}
+                {closedTabsCount > 0 && onReopenClosedTab && (
                   <button
                     type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onCloseVideoTab(vt.id);
-                    }}
-                    title="关闭标签"
-                    className="relative z-10 w-5 h-5 rounded-full flex items-center justify-center hover:bg-[var(--surface-hover)] shrink-0"
+                    onClick={onReopenClosedTab}
+                    title="恢复最近关闭的标签页 (Ctrl+Shift+T)"
+                    className="lg-orb w-8 h-8 rounded-full flex items-center justify-center shrink-0 pressable"
+                    style={{ color: "var(--fg-secondary)" }}
+                  >
+                    <Undo2 size={13} className="relative z-10" />
+                  </button>
+                )}
+                {videoTabs.length >= 2 && onCloseAllVideoTabs && (
+                  <button
+                    type="button"
+                    onClick={onCloseAllVideoTabs}
+                    title="关闭全部视频标签页"
+                    className="lg-capsule h-8 px-2.5 rounded-full text-[11px] font-medium shrink-0 pressable"
                     style={{ color: "var(--fg-muted)" }}
                   >
-                    <X size={11} />
+                    <span className="relative z-10">清空</span>
                   </button>
-                </div>
-              ))}
-            </div>
-          )}
+                )}
+              </div>
+            )}
         </div>
 
-        {/* CENTER AIRY FLOATING LIQUID GLASS SEARCH PILL (Now spacious since Main Nav is a Floating Dock!) */}
+        {/* CENTER FLOATING LIQUID GLASS SEARCH PILL */}
         {!inPlayer ? (
           <div ref={searchBoxRef} className="relative shrink-0">
             <form
@@ -416,17 +457,17 @@ export function TopGlassDock({
                   commitSearch(term);
                 }
               }}
-              className="lg-capsule h-10.5 px-4 rounded-full flex items-center gap-2 transition-[width] duration-200 ease-out"
+              className="lg-capsule h-10 px-4 rounded-full flex items-center gap-2 transition-[width] duration-200 ease-out"
               style={{
-                width: searchFocused ? "360px" : "268px",
+                width: searchFocused ? "380px" : "280px",
               }}
             >
               <Search
                 size={14.5}
-                strokeWidth={2.1}
+                strokeWidth={2.05}
                 className="relative z-10 shrink-0"
                 style={{
-                  color: searchFocused ? "var(--brand)" : "var(--fg-secondary)",
+                  color: searchFocused ? "var(--fg)" : "var(--fg-secondary)",
                 }}
               />
               <input
@@ -452,7 +493,7 @@ export function TopGlassDock({
                   }
                 }}
                 placeholder="搜索视频 / UP 主 / 番剧 / BV 链接"
-                className="relative z-10 flex-1 bg-transparent outline-none text-[13px] min-w-0"
+                className="relative z-10 flex-1 bg-transparent outline-none text-[13px] min-w-0 placeholder:text-[var(--fg-muted)]"
                 style={{ color: "var(--fg)" }}
               />
               {term && (
@@ -568,7 +609,7 @@ export function TopGlassDock({
           <div data-tauri-drag-region className="h-10 flex-1 min-w-4" />
         )}
 
-        {/* RIGHT FLOATING LIQUID GLASS CAPSULES: Update Pill + Utility Pill + Window Controls Pill */}
+        {/* RIGHT FLOATING LIQUID GLASS CAPSULES: Update + Ghost + Utility Capsule + Window Controls Capsule */}
         <div
           data-tauri-drag-region
           className="flex items-center justify-end gap-2 shrink-0 flex-1"
@@ -583,175 +624,200 @@ export function TopGlassDock({
               <span>有新版</span>
             </button>
           )}
+
           {specialCareCount > 0 && (
             <button
               onClick={onOpenSettings}
               title={`特别关心雷达正在守望 ${specialCareCount} 位 UP 主`}
-              className="lg-capsule h-9 px-2.5 rounded-full hidden lg:flex items-center gap-1.5 text-[11.5px] font-medium pressable shrink-0"
+              className="lg-capsule h-9 px-3 rounded-full hidden xl:flex items-center gap-1.5 text-[11.5px] font-medium pressable shrink-0"
               style={{ color: "var(--fg-secondary)" }}
             >
-              <span className="relative z-10 w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+              <span className="relative z-10 w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
               <span className="relative z-10 tabular">雷达 {specialCareCount}</span>
             </button>
           )}
 
-          {/* Floating Liquid Glass Utility Capsule + Sibling Popovers (Zero nested backdrop-filter!) */}
+          {onToggleGhostMode && ghostMode && (
+            <button
+              type="button"
+              onClick={onToggleGhostMode}
+              title="无痕幽灵观影已开启（不上报播放历史与心跳，不污染推荐算法）— 点击关闭"
+              className="lg-accent-btn h-9 px-3 rounded-full flex items-center gap-1.5 text-[12px] font-semibold pressable shrink-0"
+            >
+              <Ghost size={13.5} />
+              <span>无痕中</span>
+            </button>
+          )}
+
+          {/* Floating Liquid Glass Utility Capsule + Sibling Popovers */}
           <div ref={popoverRef} className="relative shrink-0">
             <div className="lg-capsule h-10 p-1 rounded-full flex items-center gap-0.5">
-            {/* Command Palette Shortcut Button (Ctrl+K) */}
-            {onOpenCommandPalette && (
+              {/* Single subtle refresh button — shown on non-Recommend views OR when Recommend scrolled past sub-bar */}
+              {showRefresh && onRefresh && !inPlayer && (
+                <button
+                  type="button"
+                  onClick={onRefresh}
+                  title={refreshTooltip}
+                  className="relative z-10 w-8 h-8 rounded-full flex items-center justify-center pressable hover:bg-[var(--surface-hover)]"
+                  style={{ color: "var(--fg-secondary)" }}
+                >
+                  <RotateCw
+                    size={14}
+                    strokeWidth={2}
+                    className={refreshing ? "animate-spin" : ""}
+                  />
+                </button>
+              )}
+
+              {onToggleGhostMode && !ghostMode && (
+                <button
+                  type="button"
+                  onClick={onToggleGhostMode}
+                  title="开启无痕幽灵观影（防污染首页推荐算法，不上报历史与心跳）"
+                  className="relative z-10 w-8 h-8 rounded-full flex items-center justify-center pressable hover:bg-[var(--surface-hover)]"
+                  style={{ color: "var(--fg-secondary)" }}
+                >
+                  <Ghost size={14.5} strokeWidth={1.9} />
+                </button>
+              )}
+
+              {onOpenCommandPalette && (
+                <button
+                  onClick={onOpenCommandPalette}
+                  title="全局命令面板 (Ctrl+K)"
+                  className="relative z-10 w-8 h-8 rounded-full flex items-center justify-center pressable hover:bg-[var(--surface-hover)]"
+                  style={{ color: "var(--fg-secondary)" }}
+                >
+                  <Command size={14} strokeWidth={2} />
+                </button>
+              )}
+
+              {onOpenPlayQueue && playQueueCount > 0 && (
+                <button
+                  onClick={onOpenPlayQueue}
+                  title={`点菜待播队列 (${playQueueCount})`}
+                  className="relative z-10 h-8 px-2.5 rounded-full flex items-center gap-1 text-[11.5px] font-semibold pressable hover:bg-[var(--surface-hover)]"
+                  style={{ color: "var(--fg)" }}
+                >
+                  <ListVideo size={14} />
+                  <span className="tabular">{playQueueCount}</span>
+                </button>
+              )}
+
+              {onOpenBatchQueue && batchQueueCount > 0 && (
+                <button
+                  onClick={onOpenBatchQueue}
+                  title="离线缓存批量队列"
+                  className="relative z-10 w-8 h-8 rounded-full flex items-center justify-center pressable hover:bg-[var(--surface-hover)]"
+                  style={{ color: "var(--fg)" }}
+                >
+                  <HardDrive size={14.5} strokeWidth={1.9} />
+                  <span
+                    className="absolute top-0.5 right-0.5 min-w-[14px] h-[14px] px-1 rounded-full text-[9px] font-bold flex items-center justify-center tabular"
+                    style={{
+                      background: "var(--surface-active)",
+                      color: "var(--surface-active-fg)",
+                    }}
+                  >
+                    {batchQueueCount}
+                  </span>
+                </button>
+              )}
+
+              {downloads.length > 0 && (
+                <button
+                  onClick={() =>
+                    setOpenMenu((m) => (m === "downloads" ? null : "downloads"))
+                  }
+                  title="下载管理"
+                  className="relative z-10 w-8 h-8 rounded-full flex items-center justify-center pressable hover:bg-[var(--surface-hover)]"
+                  style={{
+                    color:
+                      activeDownloads.length > 0 || openMenu === "downloads"
+                        ? "var(--fg)"
+                        : "var(--fg-secondary)",
+                  }}
+                >
+                  <Download
+                    size={14.5}
+                    strokeWidth={1.9}
+                    className={activeDownloads.length > 0 ? "animate-bounce" : ""}
+                  />
+                  {activeDownloads.length > 0 && (
+                    <span
+                      className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full"
+                      style={{ background: "var(--accent)" }}
+                    />
+                  )}
+                </button>
+              )}
+
+              {profile?.logged_in && (
+                <button
+                  onClick={() => {
+                    const next = openMenu === "messages" ? null : "messages";
+                    setOpenMenu(next);
+                    if (next === "messages") onRefreshMessages();
+                  }}
+                  title="消息通知（回复、收赞与私信）"
+                  className="relative z-10 w-8 h-8 rounded-full flex items-center justify-center pressable hover:bg-[var(--surface-hover)]"
+                  style={{
+                    color:
+                      openMenu === "messages"
+                        ? "var(--fg)"
+                        : "var(--fg-secondary)",
+                  }}
+                >
+                  <Bell size={14.5} strokeWidth={1.9} />
+                  {unreadCount > 0 && (
+                    <span
+                      className="absolute top-0.5 right-0.5 min-w-[14px] h-[14px] px-1 rounded-full text-[9px] font-bold text-white flex items-center justify-center tabular"
+                      style={{ background: "var(--accent)" }}
+                    >
+                      {unreadCount > 99 ? "99+" : unreadCount}
+                    </span>
+                  )}
+                </button>
+              )}
+
               <button
-                onClick={onOpenCommandPalette}
-                title="全局命令面板 (Ctrl+K)"
+                onClick={onToggleTheme}
+                title={theme === "light" ? "切换深色模式" : "切换浅色模式"}
                 className="relative z-10 w-8 h-8 rounded-full flex items-center justify-center pressable hover:bg-[var(--surface-hover)]"
                 style={{ color: "var(--fg-secondary)" }}
               >
-                <Command size={14} strokeWidth={2} />
-              </button>
-            )}
-
-            {/* Point-and-Order Play Queue Button */}
-            {onOpenPlayQueue && playQueueCount > 0 && (
-              <button
-                onClick={onOpenPlayQueue}
-                title={`点菜待播队列 (${playQueueCount})`}
-                className="relative z-10 h-8 px-2.5 rounded-full flex items-center gap-1 text-[11.5px] font-semibold pressable hover:bg-[var(--surface-hover)]"
-                style={{ color: "var(--brand-ink)" }}
-              >
-                <ListVideo size={14} />
-                <span className="tabular">{playQueueCount}</span>
-              </button>
-            )}
-
-            {/* Batch Offline Cache Queue Button */}
-            {onOpenBatchQueue && batchQueueCount > 0 && (
-              <button
-                onClick={onOpenBatchQueue}
-                title="离线缓存批量队列"
-                className="relative z-10 w-8 h-8 rounded-full flex items-center justify-center pressable hover:bg-[var(--surface-hover)]"
-                style={{ color: "var(--brand)" }}
-              >
-                <HardDrive size={14.5} strokeWidth={2} />
-                <span
-                  className="absolute top-0.5 right-0.5 min-w-[14px] h-[14px] px-1 rounded-full text-[9px] font-bold text-white flex items-center justify-center tabular"
-                  style={{ background: "var(--brand)" }}
-                >
-                  {batchQueueCount}
-                </span>
-              </button>
-            )}
-
-            {/* Download Manager Button (shows when tasks exist) */}
-            {downloads.length > 0 && (
-              <button
-                onClick={() =>
-                  setOpenMenu((m) => (m === "downloads" ? null : "downloads"))
-                }
-                title="下载管理"
-                className="relative z-10 w-8 h-8 rounded-full flex items-center justify-center pressable hover:bg-[var(--surface-hover)]"
-                style={{
-                  color:
-                    activeDownloads.length > 0 || openMenu === "downloads"
-                      ? "var(--brand)"
-                      : "var(--fg-secondary)",
-                }}
-              >
-                <Download
-                  size={14.5}
-                  strokeWidth={2}
-                  className={activeDownloads.length > 0 ? "animate-bounce" : ""}
-                />
-                {activeDownloads.length > 0 && (
-                  <span
-                    className="absolute top-1 right-1 w-2 h-2 rounded-full"
-                    style={{ background: "var(--brand)" }}
-                  />
+                {theme === "light" ? (
+                  <Moon size={14.5} strokeWidth={1.9} />
+                ) : (
+                  <Sun size={14.5} strokeWidth={1.9} />
                 )}
               </button>
-            )}
 
-            {/* Messages Center Bell */}
-            {profile?.logged_in && (
               <button
-                onClick={() => {
-                  const next = openMenu === "messages" ? null : "messages";
-                  setOpenMenu(next);
-                  if (next === "messages") onRefreshMessages();
-                }}
-                title="消息通知（回复与赞）"
-                className="relative z-10 w-8 h-8 rounded-full flex items-center justify-center pressable hover:bg-[var(--surface-hover)]"
-                style={{
-                  color:
-                    openMenu === "messages"
-                      ? "var(--brand)"
-                      : "var(--fg-secondary)",
-                }}
+                onClick={() =>
+                  setOpenMenu((m) => (m === "account" ? null : "account"))
+                }
+                title={profile?.logged_in ? profile.uname : "账号与设置"}
+                className="relative z-10 w-8 h-8 rounded-full flex items-center justify-center overflow-hidden pressable hover:bg-[var(--surface-hover)]"
               >
-                <Bell size={14.5} strokeWidth={1.9} />
-                {unreadCount > 0 && (
+                {profile?.logged_in && profile.face ? (
+                  <img
+                    src={profile.face}
+                    alt={profile.uname}
+                    className="w-7 h-7 rounded-full object-cover"
+                  />
+                ) : (
                   <span
-                    className="absolute top-0.5 right-0.5 min-w-[14px] h-[14px] px-1 rounded-full text-[9px] font-bold text-white flex items-center justify-center tabular"
-                    style={{ background: "var(--accent)" }}
+                    className="w-7 h-7 rounded-full flex items-center justify-center"
+                    style={{
+                      background: "var(--brand-soft)",
+                      color: "var(--fg)",
+                    }}
                   >
-                    {unreadCount > 99 ? "99+" : unreadCount}
+                    <User size={14} strokeWidth={2} />
                   </span>
                 )}
               </button>
-            )}
-
-            <button
-              onClick={onPickWallpaper}
-              title={
-                hasWallpaper
-                  ? "恢复纯净底色"
-                  : "选择本地高清壁纸开启全屏液态玻璃折射"
-              }
-              className="relative z-10 w-8 h-8 rounded-full flex items-center justify-center pressable hover:bg-[var(--surface-hover)]"
-              style={{
-                color: hasWallpaper ? "var(--brand)" : "var(--fg-secondary)",
-              }}
-            >
-              <ImageIcon size={14.5} strokeWidth={1.9} />
-            </button>
-
-            <button
-              onClick={onToggleTheme}
-              title={theme === "light" ? "切换深色模式" : "切换浅色模式"}
-              className="relative z-10 w-8 h-8 rounded-full flex items-center justify-center pressable hover:bg-[var(--surface-hover)]"
-              style={{ color: "var(--fg-secondary)" }}
-            >
-              {theme === "light" ? (
-                <Moon size={14.5} strokeWidth={1.9} />
-              ) : (
-                <Sun size={14.5} strokeWidth={1.9} />
-              )}
-            </button>
-
-            <button
-              onClick={() =>
-                setOpenMenu((m) => (m === "account" ? null : "account"))
-              }
-              title={profile?.logged_in ? profile.uname : "账号与设置"}
-              className="relative z-10 w-8 h-8 rounded-full flex items-center justify-center overflow-hidden pressable hover:bg-[var(--surface-hover)]"
-            >
-              {profile?.logged_in && profile.face ? (
-                <img
-                  src={profile.face}
-                  alt={profile.uname}
-                  className="w-7 h-7 rounded-full object-cover"
-                />
-              ) : (
-                <span
-                  className="w-7 h-7 rounded-full flex items-center justify-center"
-                  style={{
-                    background: "var(--brand-soft)",
-                    color: "var(--brand)",
-                  }}
-                >
-                  <User size={14} strokeWidth={2} />
-                </span>
-              )}
-            </button>
             </div>
 
             {/* Downloads Liquid Glass Popover */}
@@ -1118,8 +1184,8 @@ export function TopGlassDock({
                           </span>
                           {acc.active && (
                             <span
-                              className="text-[10px] shrink-0"
-                              style={{ color: "var(--brand-ink)" }}
+                              className="text-[10px] shrink-0 font-semibold"
+                              style={{ color: "var(--lens-fg)" }}
                             >
                               当前
                             </span>

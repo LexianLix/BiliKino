@@ -1044,9 +1044,7 @@ export function DynamicFeedView({
                   onClick={() => setFilter(id)}
                   className="relative z-10 h-8 px-4 rounded-full text-[12.5px] pressable"
                   style={{
-                    color: active
-                      ? "var(--surface-active-fg)"
-                      : "var(--fg-secondary)",
+                    color: active ? "var(--lens-fg)" : "var(--fg-secondary)",
                     fontWeight: active ? 600 : 500,
                   }}
                 >

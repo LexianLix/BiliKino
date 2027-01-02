@@ -221,11 +221,9 @@ export function BangumiView({
               <button
                 key={id}
                 onClick={() => setSub(id)}
-                className="relative z-10 h-8 px-3.5 rounded-full text-[13px] pressable"
+                className="relative z-10 h-8 px-3.5 rounded-full text-[12.5px] pressable"
                 style={{
-                  color: active
-                    ? "var(--surface-active-fg)"
-                    : "var(--fg-secondary)",
+                  color: active ? "var(--lens-fg)" : "var(--fg-secondary)",
                   fontWeight: active ? 600 : 500,
                 }}
               >
@@ -254,7 +252,7 @@ export function BangumiView({
                     className="relative z-10 h-7.5 px-3 rounded-full text-[12px] flex items-center gap-1.5 shrink-0 pressable tabular"
                     style={{
                       color: active
-                        ? "var(--surface-active-fg)"
+                        ? "var(--lens-fg)"
                         : "var(--fg-secondary)",
                       fontWeight: active ? 600 : 500,
                     }}
@@ -305,7 +303,7 @@ export function BangumiView({
                   className={`h-7 px-3 rounded-full pressable ${active ? "lg-lens" : ""}`}
                   style={{
                     color: active
-                      ? "var(--surface-active-fg)"
+                      ? "var(--lens-fg)"
                       : "var(--fg-secondary)",
                     fontWeight: active ? 600 : 400,
                   }}
@@ -324,7 +322,7 @@ export function BangumiView({
                   className={`h-7 px-3 rounded-full pressable ${active ? "lg-lens" : ""}`}
                   style={{
                     color: active
-                      ? "var(--surface-active-fg)"
+                      ? "var(--lens-fg)"
                       : "var(--fg-secondary)",
                     fontWeight: active ? 600 : 400,
                   }}
@@ -351,7 +349,7 @@ export function BangumiView({
                   className={`h-7 px-3 rounded-full pressable ${active ? "lg-lens" : ""}`}
                   style={{
                     color: active
-                      ? "var(--surface-active-fg)"
+                      ? "var(--lens-fg)"
                       : "var(--fg-secondary)",
                     fontWeight: active ? 600 : 400,
                   }}
@@ -370,7 +368,7 @@ export function BangumiView({
                   className={`h-7 px-3 rounded-full pressable ${active ? "lg-lens" : ""}`}
                   style={{
                     color: active
-                      ? "var(--surface-active-fg)"
+                      ? "var(--lens-fg)"
                       : "var(--fg-secondary)",
                     fontWeight: active ? 600 : 400,
                   }}
@@ -397,7 +395,7 @@ export function BangumiView({
                   className={`h-7 px-3 rounded-full pressable tabular ${active ? "lg-lens" : ""}`}
                   style={{
                     color: active
-                      ? "var(--surface-active-fg)"
+                      ? "var(--lens-fg)"
                       : "var(--fg-secondary)",
                     fontWeight: active ? 600 : 400,
                   }}

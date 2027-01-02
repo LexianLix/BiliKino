@@ -16,8 +16,8 @@ use bili::extras::{
 use bili::live_recorder::{LiveRecordResult, LiveRecorderManager, LiveRecorderStatus};
 use bili::live_ws::LiveWsManager;
 use bili::store::{
-    EpisodeResume, LocalHistoryItem, PublicAccountInfo, SeriesSkipRule, SpecialCareUp, StateStore,
-    UserPreferences, VideoBookmark, WindowBounds,
+    EpisodeResume, FavSnapshotItem, LocalHistoryItem, PublicAccountInfo, SeriesSkipRule,
+    SpecialCareUp, StateStore, UserPreferences, VideoBookmark, WindowBounds,
 };
 use bili::v120::{
     set_windows_autostart, set_windows_protocol_handler, EmotePackage, TranslatedCue,
@@ -26,6 +26,9 @@ use bili::v120::{
 use bili::v130::{
     detect_external_players, download_and_launch_update, launch_external_player_exe, AiChatMessage,
     DanmakuMaskFrame, DanmakuMaskIndex, ExternalPlayersInfo, WebMaskManager,
+};
+use bili::v150::{
+    CommentVisibilityResult, FavSnapshotSyncResult, PostedCommentResult, SponsorStats,
 };
 use std::str::FromStr;
 use std::sync::{Arc, Mutex as StdMutex};
@@ -1628,6 +1631,80 @@ async fn ask_ai_video_assistant(
         .await
 }
 
+// ============================================================================
+// v1.5.0 Commercial-Grade Desktop & 2026 Pain-Point Commands
+// ============================================================================
+
+#[tauri::command]
+async fn post_comment_with_rpid(
+    state: State<'_, AppState>,
+    oid: u64,
+    message: String,
+) -> Result<PostedCommentResult, String> {
+    state.bili.post_comment_with_rpid(oid, &message).await
+}
+
+#[tauri::command]
+async fn check_comment_visibility(
+    state: State<'_, AppState>,
+    oid: u64,
+    rpid: u64,
+    root: Option<u64>,
+) -> Result<CommentVisibilityResult, String> {
+    state.bili.check_comment_visibility(oid, rpid, root).await
+}
+
+#[tauri::command]
+async fn get_fav_snapshots(
+    state: State<'_, AppState>,
+    keyword: Option<String>,
+    invalid_only: Option<bool>,
+) -> Result<Vec<FavSnapshotItem>, String> {
+    Ok(state.bili.get_fav_snapshots(keyword, invalid_only).await)
+}
+
+#[tauri::command]
+async fn sync_all_fav_snapshots(
+    state: State<'_, AppState>,
+) -> Result<FavSnapshotSyncResult, String> {
+    state.bili.sync_all_fav_snapshots().await
+}
+
+#[tauri::command]
+async fn recover_invalid_video_meta(
+    state: State<'_, AppState>,
+    bvid: String,
+    aid: u64,
+) -> Result<Option<FavSnapshotItem>, String> {
+    state.bili.recover_invalid_video_meta(&bvid, aid).await
+}
+
+#[tauri::command]
+async fn export_fav_snapshots(
+    state: State<'_, AppState>,
+    format: String,
+) -> Result<String, String> {
+    state.bili.export_fav_snapshots(&format).await
+}
+
+#[tauri::command]
+async fn record_sponsor_saved(
+    state: State<'_, AppState>,
+    seconds: u64,
+) -> Result<SponsorStats, String> {
+    Ok(state.bili.record_sponsor_saved(seconds).await)
+}
+
+#[tauri::command]
+async fn get_sponsor_stats(state: State<'_, AppState>) -> Result<SponsorStats, String> {
+    Ok(state.bili.get_sponsor_stats().await)
+}
+
+#[tauri::command]
+async fn export_diagnostic_report(state: State<'_, AppState>) -> Result<String, String> {
+    state.bili.export_diagnostic_report().await
+}
+
 #[tauri::command]
 async fn download_and_install_update(
     app: AppHandle,
@@ -1952,6 +2029,15 @@ pub fn run() {
             pick_external_player_exe,
             ask_ai_video_assistant,
             download_and_install_update,
+            post_comment_with_rpid,
+            check_comment_visibility,
+            get_fav_snapshots,
+            sync_all_fav_snapshots,
+            recover_invalid_video_meta,
+            export_fav_snapshots,
+            record_sponsor_saved,
+            get_sponsor_stats,
+            export_diagnostic_report,
         ])
         .run(tauri::generate_context!())
         .expect("error while running BiliKino");

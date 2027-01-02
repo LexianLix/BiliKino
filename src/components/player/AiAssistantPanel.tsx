@@ -1,13 +1,14 @@
 import { memo, useMemo, useState } from "react";
-import { Loader2, Send, Sparkles, Trash2 } from "lucide-react";
+import { Loader2, Send, ShieldAlert, Sparkles, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import {
   api,
   type AiChatMessage,
   type BiliAiSummary,
+  type CommentItem,
   type SubtitleCue,
 } from "../../lib/api";
-import { formatDuration } from "../../lib/format";
+import { formatCount, formatDuration } from "../../lib/format";
 
 interface AiAssistantPanelProps {
   title: string;
@@ -15,9 +16,13 @@ interface AiAssistantPanelProps {
   desc?: string;
   subtitles: SubtitleCue[];
   biliSummary: BiliAiSummary | null;
+  topComments?: CommentItem[];
   hasCustomAiConfig: boolean;
   onJumpTime: (sec: number, label: string) => void;
 }
+
+const COMMENT_VERDICT_PROMPT =
+  "请同时结合【视频字幕/摘要】与【评论区高赞热评】，给我一份客观的避雷与课代表总评：\n1. 一句话结论：这视频含金量高吗？值不值得花时间看完？\n2. 避雷与勘误：评论区有没有指出软广/恰饭、标题党、事实错误或反转争议？\n3. 课代表精华：整理评论区补充的关键信息与跳转时间戳 [MM:SS]。";
 
 const QUICK_PROMPTS = [
   "用 3 句话总结核心干货，并附带关键时间戳",
@@ -82,6 +87,7 @@ export const AiAssistantPanel = memo(function AiAssistantPanel({
   desc = "",
   subtitles,
   biliSummary,
+  topComments = [],
   hasCustomAiConfig,
   onJumpTime,
 }: AiAssistantPanelProps) {
@@ -99,13 +105,23 @@ export const AiAssistantPanel = memo(function AiAssistantPanel({
     }
     if (subtitles.length > 0) {
       const subText = subtitles
-        .slice(0, 420)
+        .slice(0, 360)
         .map((c) => `[${formatDuration(c.from)}] ${c.content}`)
         .join("\n");
       blocks.push(`【带时间戳字幕台本】\n${subText}`);
     }
+    if (topComments.length > 0) {
+      const cText = topComments
+        .slice(0, 15)
+        .map((c, idx) => {
+          const tag = c.is_up_owner ? "[UP主]" : "";
+          return `${idx + 1}. ${tag}${c.uname} (${formatCount(c.likes)}赞): ${c.message.replace(/\s+/g, " ").slice(0, 180)}`;
+        })
+        .join("\n");
+      blocks.push(`【评论区高赞热评（用于真相核验/避雷/课代表提炼）】\n${cText}`);
+    }
     return blocks.join("\n\n");
-  }, [desc, biliSummary, subtitles]);
+  }, [desc, biliSummary, subtitles, topComments]);
 
   const sendQuestion = async (q: string) => {
     const clean = q.trim();
@@ -165,6 +181,20 @@ export const AiAssistantPanel = memo(function AiAssistantPanel({
           可在「设置 → AI 看片助手」一键填入 DeepSeek / OpenAI 或本地 Ollama（免 Key）以针对本视频任意提问。
         </p>
       )}
+
+      {/* Highlighted Killer Button: AI Verdict Combining Video + Top Comments */}
+      <button
+        type="button"
+        disabled={loading}
+        onClick={() => void sendQuestion(COMMENT_VERDICT_PROMPT)}
+        className="lg-accent-btn w-full py-2 px-3 rounded-2xl text-[12px] font-semibold flex items-center justify-center gap-1.5 pressable disabled:opacity-50"
+      >
+        <ShieldAlert size={13.5} />
+        <span>
+          结合热评避雷 / 课代表总评
+          {topComments.length > 0 ? `（已载入 ${Math.min(15, topComments.length)} 条热评）` : ""}
+        </span>
+      </button>
 
       {/* Quick Prompt Chips */}
       <div className="flex flex-wrap gap-1.5">

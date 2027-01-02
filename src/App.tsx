@@ -10,7 +10,7 @@ import {
 import { motion, MotionConfig } from "motion/react";
 import { listen } from "@tauri-apps/api/event";
 import { Toaster, toast } from "sonner";
-import { LayoutGrid, Grid3x3, RotateCw, Utensils, Loader2 } from "lucide-react";
+import { Utensils, Loader2 } from "lucide-react";
 import {
   api,
   DEFAULT_PREFS,
@@ -48,11 +48,12 @@ import {
 import { ALL_PARTITIONS, VideoWall } from "./components/VideoWall";
 import { HorizontalRail } from "./components/HorizontalRail";
 import { ZenHomeView } from "./components/ZenHomeView";
+import { FeedPurifyControls, purifyVideoList } from "./components/FeedPurifyBar";
 import {
   QrLoginModal,
-  SettingsModal,
   UpdateAvailableModal,
 } from "./components/Modals";
+import { SettingsCenterModal } from "./components/SettingsCenterModal";
 import type { PlaylistContext } from "./components/CinemaPlayer";
 
 // Route & heavy player code-splitting so initial bundle boots lightning-fast!
@@ -126,6 +127,15 @@ interface FeedCacheEntry {
   subtitle?: string;
 }
 
+interface ActivePlayerState {
+  card: VideoCard;
+  bangumiSeason?: BangumiDetail | null;
+  offlineBundle?: OfflinePlayBundle | null;
+  playlist?: PlaylistContext | null;
+  initialTime?: number;
+  fromMealBox?: boolean;
+}
+
 type HotSub = "popular" | "weekly" | "precious";
 
 const SLEEP_CYCLE_MINUTES: (number | null)[] = [15, 30, 60, null];
@@ -163,26 +173,37 @@ export default function App() {
 
   // Scroll restoration
   const mainRef = useRef<HTMLElement | null>(null);
+  const handleGlobalRefreshRef = useRef<() => void>(() => {});
+  const playMusicTrackByIndexRef = useRef<(idx: number) => void>(() => {});
+  const audioQueueLenRef = useRef(0);
+  const audioIdxRef = useRef(0);
   const scrollMapRef = useRef<Record<string, number>>({});
   const prevViewKeyRef = useRef<string>("recommend");
   const searchInputRef = useRef<HTMLInputElement | null>(null);
-  const wallpaperInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Active Player (regular video, PGC Bangumi season, Offline Cache Bundle, or Playlist Queue)
-  const [activePlayer, setActivePlayer] = useState<{
-    card: VideoCard;
-    bangumiSeason?: BangumiDetail | null;
-    offlineBundle?: OfflinePlayBundle | null;
-    playlist?: PlaylistContext | null;
-    initialTime?: number;
-    fromMealBox?: boolean;
-  } | null>(null);
+  // Active Player + Multi-Step Back Navigation History Stack (Video C -> Video B -> Video A -> Origin!)
+  const [activePlayer, setActivePlayer] = useState<ActivePlayerState | null>(null);
+  const [playerBackStack, setPlayerBackStack] = useState<ActivePlayerState[]>([]);
+  const [upSpaceReturnPlayer, setUpSpaceReturnPlayer] =
+    useState<ActivePlayerState | null>(null);
+  const [searchReturnPlayer, setSearchReturnPlayer] =
+    useState<ActivePlayerState | null>(null);
+  const activePlayerRef = useRef<ActivePlayerState | null>(null);
+  activePlayerRef.current = activePlayer;
 
-  // v1.1.0 Multi-Tab Background Video Tabs, Floating Dock Scroll Auto-Hide, Special Care Radar & Update Checker
+  // v1.1.0 Multi-Tab Background Video Tabs, v1.5.0 Closed-Tab Restore Stack & Recommend Batch Back/Forward History
   const [videoTabs, setVideoTabs] = useState<
     { id: string; card: VideoCard; initialTime?: number }[]
   >([]);
+  const [closedVideoTabs, setClosedVideoTabs] = useState<
+    { id: string; card: VideoCard; initialTime?: number }[]
+  >([]);
+  const [rcmdHistory, setRcmdHistory] = useState<
+    Record<string, { batches: VideoCard[][]; idx: number }>
+  >({});
+  const tabTimeMapRef = useRef<Record<string, number>>({});
   const [scrolledDown, setScrolledDown] = useState(false);
+  const [subBarScrolledOut, setSubBarScrolledOut] = useState(false);
   const lastScrollTopRef = useRef(0);
   const [specialCareCount, setSpecialCareCount] = useState(0);
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
@@ -219,6 +240,8 @@ export default function App() {
   const audioDspRef = useRef<CinemaAudioDsp | null>(null);
   const [audioQueue, setAudioQueue] = useState<AudioQueueTrack[]>([]);
   const [audioIdx, setAudioIdx] = useState(0);
+  audioQueueLenRef.current = audioQueue.length;
+  audioIdxRef.current = audioIdx;
   const [audioPlaying, setAudioPlaying] = useState(false);
   const [sleepIdx, setSleepIdx] = useState(-1);
   const [sleepRemainingSec, setSleepRemainingSec] = useState<number | null>(
@@ -247,7 +270,10 @@ export default function App() {
     if (prevViewKeyRef.current !== viewKey) {
       scrollMapRef.current[prevViewKeyRef.current] = el.scrollTop;
       prevViewKeyRef.current = viewKey;
-      el.scrollTop = scrollMapRef.current[viewKey] ?? 0;
+      const restored = scrollMapRef.current[viewKey] ?? 0;
+      el.scrollTop = restored;
+      setSubBarScrolledOut(restored > 110);
+      setScrolledDown(false);
     }
   }, [viewKey]);
 
@@ -269,7 +295,7 @@ export default function App() {
             : "acrylic";
     document.documentElement.setAttribute("data-backdrop", mode);
     document.documentElement.setAttribute("data-wallpaper", hasWp ? "on" : "off");
-    const veil = Math.max(0.06, Math.min(0.65, p.glass_opacity ?? 0.2));
+    const veil = Math.max(0.45, Math.min(0.92, p.glass_opacity ?? 0.68));
     document.documentElement.style.setProperty("--glass-veil", String(veil));
     api
       .setWindowBackdrop(mode, p.theme === "dark", veil)
@@ -337,6 +363,7 @@ export default function App() {
 
   // Listen to Rust Special Care Radar live/video alerts -> Interactive Liquid Glass Toast!
   useEffect(() => {
+    let disposed = false;
     let unlisten: (() => void) | null = null;
     listen<SpecialCareAlertEvent>("special-care-alert", (e) => {
       const a = e.payload;
@@ -376,10 +403,12 @@ export default function App() {
       }
     })
       .then((fn) => {
-        unlisten = fn;
+        if (disposed) fn();
+        else unlisten = fn;
       })
       .catch(() => {});
     return () => {
+      disposed = true;
       unlisten?.();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -455,105 +484,110 @@ export default function App() {
     };
   }, []);
 
-  // Listen to real-time Rust Download Progress & System Tray Audio Toggle
+  // Listen to real-time Rust Download Progress, Boss Key, Media Hotkeys & System Tray Audio Toggle
   useEffect(() => {
-    let unDl: (() => void) | null = null;
-    let unTray: (() => void) | null = null;
-    listen<DownloadProgressEvent>("download-progress", (ev) => {
-      const p = ev.payload;
-      setDownloads((prev) => {
-        const idx = prev.findIndex((x) => x.task_id === p.task_id);
-        if (idx >= 0) {
-          const copy = [...prev];
-          copy[idx] = p;
-          return copy;
-        }
-        return [p, ...prev].slice(0, 30);
-      });
-    }).then((fn) => {
-      unDl = fn;
-    });
+    let disposed = false;
+    const unlisteners: (() => void)[] = [];
+    const reg = (p: Promise<() => void>) => {
+      p.then((fn) => {
+        if (disposed) fn();
+        else unlisteners.push(fn);
+      }).catch(() => {});
+    };
 
-    listen("tray-toggle-audio", () => {
-      const el = audioRef.current;
-      if (!el || !el.src) return;
-      if (el.paused) el.play().catch(() => {});
-      else el.pause();
-    }).then((fn) => {
-      unTray = fn;
-    });
-
-    let unBoss: (() => void) | null = null;
-    let unMedia: (() => void) | null = null;
-    let unCacheProg: (() => void) | null = null;
-
-    listen<boolean>("bilikino-boss-mute", (ev) => {
-      if (ev.payload) {
-        document.querySelectorAll("video, audio").forEach((m) => {
-          const media = m as HTMLMediaElement;
-          media.pause();
-          media.muted = true;
+    reg(
+      listen<DownloadProgressEvent>("download-progress", (ev) => {
+        const p = ev.payload;
+        setDownloads((prev) => {
+          const idx = prev.findIndex((x) => x.task_id === p.task_id);
+          if (idx >= 0) {
+            const copy = [...prev];
+            copy[idx] = p;
+            return copy;
+          }
+          return [p, ...prev].slice(0, 30);
         });
-      }
-    }).then((fn) => {
-      unBoss = fn;
-    });
+      }),
+    );
 
-    listen<string>("bilikino-media-hotkey", (ev) => {
-      const action = ev.payload;
-      const aEl = audioRef.current;
-      if (aEl && aEl.src) {
-        if (action === "toggle") {
-          if (aEl.paused) aEl.play().catch(() => {});
-          else aEl.pause();
-        } else if (action === "next") {
-          setAudioIdx((idx) => idx + 1);
-        } else if (action === "prev") {
-          setAudioIdx((idx) => Math.max(0, idx - 1));
+    reg(
+      listen("tray-toggle-audio", () => {
+        const el = audioRef.current;
+        if (!el || !el.src) return;
+        if (el.paused) el.play().catch(() => {});
+        else el.pause();
+      }),
+    );
+
+    reg(
+      listen<boolean>("bilikino-boss-mute", (ev) => {
+        if (ev.payload) {
+          document.querySelectorAll("video, audio").forEach((m) => {
+            const media = m as HTMLMediaElement;
+            media.pause();
+            media.muted = true;
+          });
         }
-        return;
-      }
-      const vEl = document.querySelector("video");
-      if (vEl && action === "toggle") {
-        if (vEl.paused) vEl.play().catch(() => {});
-        else vEl.pause();
-      }
-    }).then((fn) => {
-      unMedia = fn;
-    });
+      }),
+    );
 
-    listen<OfflineCacheProgressEvent>("offline-cache-progress", (ev) => {
-      const p = ev.payload;
-      setBatchTasks((prev) =>
-        prev.map((t) =>
-          t.bvid === p.bvid && (t.status === "caching" || t.status === "muxing")
-            ? {
-                ...t,
-                pct: p.pct,
-                stage: p.stage,
-                status:
-                  p.status === "done"
-                    ? "done"
-                    : p.status === "error"
-                      ? "error"
-                      : p.status === "muxing"
-                        ? "muxing"
-                        : "caching",
-                error: p.error || undefined,
-              }
-            : t,
-        ),
-      );
-    }).then((fn) => {
-      unCacheProg = fn;
-    });
+    reg(
+      listen<string>("bilikino-media-hotkey", (ev) => {
+        const action = ev.payload;
+        const aEl = audioRef.current;
+        if (aEl && aEl.src) {
+          if (action === "toggle") {
+            if (aEl.paused) aEl.play().catch(() => {});
+            else aEl.pause();
+          } else if (action === "next" && audioQueueLenRef.current > 1) {
+            const nextIdx = (audioIdxRef.current + 1) % audioQueueLenRef.current;
+            playMusicTrackByIndexRef.current(nextIdx);
+          } else if (action === "prev" && audioQueueLenRef.current > 1) {
+            const prevIdx =
+              (audioIdxRef.current - 1 + audioQueueLenRef.current) %
+              audioQueueLenRef.current;
+            playMusicTrackByIndexRef.current(prevIdx);
+          }
+          return;
+        }
+        const vEl = document.querySelector("video");
+        if (vEl && action === "toggle") {
+          if (vEl.paused) vEl.play().catch(() => {});
+          else vEl.pause();
+        }
+      }),
+    );
+
+    reg(
+      listen<OfflineCacheProgressEvent>("offline-cache-progress", (ev) => {
+        const p = ev.payload;
+        setBatchTasks((prev) =>
+          prev.map((t) =>
+            t.bvid === p.bvid &&
+            (t.status === "caching" || t.status === "muxing")
+              ? {
+                  ...t,
+                  pct: p.pct,
+                  stage: p.stage,
+                  status:
+                    p.status === "done"
+                      ? "done"
+                      : p.status === "error"
+                        ? "error"
+                        : p.status === "muxing"
+                          ? "muxing"
+                          : "caching",
+                  error: p.error || undefined,
+                }
+              : t,
+          ),
+        );
+      }),
+    );
 
     return () => {
-      unDl?.();
-      unTray?.();
-      unBoss?.();
-      unMedia?.();
-      unCacheProg?.();
+      disposed = true;
+      unlisteners.forEach((fn) => fn());
     };
   }, []);
 
@@ -576,13 +610,18 @@ export default function App() {
       .then((raw) => dispatchDeepLink(raw))
       .catch(() => {});
 
+    let disposed = false;
     let unDeep: (() => void) | null = null;
     listen<string>("bilikino-deep-link", (ev) => {
       dispatchDeepLink(ev.payload);
-    }).then((fn) => {
-      unDeep = fn;
-    });
+    })
+      .then((fn) => {
+        if (disposed) fn();
+        else unDeep = fn;
+      })
+      .catch(() => {});
     return () => {
+      disposed = true;
       unDeep?.();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -710,15 +749,91 @@ export default function App() {
     return () => audioDspRef.current?.dispose();
   }, []);
 
+  const pushPlayerSnapshot = useCallback((cur: ActivePlayerState | null) => {
+    if (!cur) return;
+    const savedTime = tabTimeMapRef.current[cur.card.bvid] ?? cur.initialTime;
+    const snapshot: ActivePlayerState = { ...cur, initialTime: savedTime };
+    setPlayerBackStack((prev) => {
+      if (prev.length > 0 && prev[prev.length - 1].card.bvid === snapshot.card.bvid) {
+        return [...prev.slice(0, -1), snapshot];
+      }
+      return [...prev.slice(-24), snapshot];
+    });
+  }, []);
+
+  const handleNavigateBack = useCallback(() => {
+    if (directLiveRoom) {
+      setDirectLiveRoom(null);
+      return;
+    }
+    if (activePlayer && !playerMinimized) {
+      if (playerBackStack.length > 0) {
+        const prev = playerBackStack[playerBackStack.length - 1];
+        setPlayerBackStack((s) => s.slice(0, -1));
+        setActivePlayer(prev);
+        return;
+      }
+      setActivePlayer(null);
+      setPlayerMinimized(false);
+      refreshContinueAndFollowings();
+      return;
+    }
+    if (upSpace) {
+      setUpSpace(null);
+      if (upSpaceReturnPlayer) {
+        setActivePlayer(upSpaceReturnPlayer);
+        setPlayerMinimized(false);
+        setUpSpaceReturnPlayer(null);
+      }
+      return;
+    }
+    if (inSearch) {
+      setInSearch(false);
+      setSearchQuery("");
+      if (searchReturnPlayer) {
+        setActivePlayer(searchReturnPlayer);
+        setPlayerMinimized(false);
+        setSearchReturnPlayer(null);
+      }
+    }
+  }, [
+    directLiveRoom,
+    activePlayer,
+    playerMinimized,
+    playerBackStack,
+    upSpace,
+    upSpaceReturnPlayer,
+    inSearch,
+    searchReturnPlayer,
+    refreshContinueAndFollowings,
+  ]);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+      if (
+        (e.ctrlKey || e.metaKey) &&
+        e.shiftKey &&
+        e.key.toLowerCase() === "t"
+      ) {
         e.preventDefault();
-        if (activePlayer) setActivePlayer(null);
-        setTimeout(() => {
-          searchInputRef.current?.focus();
-          searchInputRef.current?.select();
-        }, 0);
+        setClosedVideoTabs((closed) => {
+          if (closed.length === 0) return closed;
+          const [last, ...rest] = closed;
+          setVideoTabs((tabs) => {
+            if (tabs.some((t) => t.id === last.id)) return tabs;
+            return [...tabs.slice(-7), last];
+          });
+          setDirectLiveRoom(null);
+          setPlayerMinimized(false);
+          setActivePlayer({
+            card: last.card,
+            bangumiSeason: null,
+            playlist: null,
+            initialTime: last.initialTime,
+          });
+          toast.success(`已恢复标签页：${last.card.title.slice(0, 22)}`);
+          return rest;
+        });
       } else if (
         e.key === "/" &&
         !activePlayer &&
@@ -727,40 +842,25 @@ export default function App() {
       ) {
         e.preventDefault();
         searchInputRef.current?.focus();
+      } else if (e.key === "F5" && !activePlayer) {
+        e.preventDefault();
+        handleGlobalRefreshRef.current();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [activePlayer]);
 
-  // Windows Mouse Side-Button Back (Thumb button 3) -> Instant Back Navigation!
+  // Windows Mouse Side-Button Back (Thumb button 3) -> Multi-Step Back Navigation!
   useEffect(() => {
     const onMouseUp = (e: MouseEvent) => {
       if (e.button !== 3) return;
       e.preventDefault();
-      if (directLiveRoom) {
-        setDirectLiveRoom(null);
-      } else if (activePlayer && !playerMinimized) {
-        setActivePlayer(null);
-        setPlayerMinimized(false);
-        refreshContinueAndFollowings();
-      } else if (upSpace) {
-        setUpSpace(null);
-      } else if (inSearch) {
-        setInSearch(false);
-        setSearchQuery("");
-      }
+      handleNavigateBack();
     };
     window.addEventListener("mouseup", onMouseUp);
     return () => window.removeEventListener("mouseup", onMouseUp);
-  }, [
-    directLiveRoom,
-    activePlayer,
-    playerMinimized,
-    upSpace,
-    inSearch,
-    refreshContinueAndFollowings,
-  ]);
+  }, [handleNavigateBack]);
 
   const fetchFeed = useCallback(
     async (
@@ -840,6 +940,25 @@ export default function App() {
             [key]: { videos: merged, page: pn, offset: nextOffset, subtitle },
           };
         });
+
+        // Push non-append Recommend batch into back/forward history stack (up to 15 batches)
+        if (tab === "recommend" && !append && fetched.length > 0) {
+          const seenBatch = new Set<string>();
+          const cleanBatch = fetched.filter((v) => {
+            if (!v.bvid || seenBatch.has(v.bvid)) return false;
+            seenBatch.add(v.bvid);
+            return true;
+          });
+          setRcmdHistory((prev) => {
+            const cur = prev[key];
+            const base = cur ? cur.batches.slice(0, cur.idx + 1) : [];
+            const nextBatches = [...base, cleanBatch].slice(-15);
+            return {
+              ...prev,
+              [key]: { batches: nextBatches, idx: nextBatches.length - 1 },
+            };
+          });
+        }
       } catch (e) {
         setErrorKeys((m) => ({ ...m, [key]: String(e) }));
       } finally {
@@ -926,20 +1045,27 @@ export default function App() {
   }, []);
 
   const handlePlayVideo = useCallback(
-    (card: VideoCard, initialTime?: number) => {
+    (card: VideoCard, initialTime?: number, opts?: { preserveBackStack?: boolean }) => {
+      const cur = activePlayerRef.current;
+      if (opts?.preserveBackStack && cur && cur.card.bvid !== card.bvid) {
+        pushPlayerSnapshot(cur);
+      } else if (!opts?.preserveBackStack) {
+        setPlayerBackStack([]);
+      }
       audioRef.current?.pause();
       setAudioPlaying(false);
       setDirectLiveRoom(null);
       setPlayerMinimized(false);
       setActivePlayer({ card, bangumiSeason: null, playlist: null, initialTime });
     },
-    [],
+    [pushPlayerSnapshot],
   );
 
   const handlePlayPlaylist = useCallback(
     (title: string, items: VideoCard[], startIndex = 0) => {
       if (items.length === 0) return;
       const idx = Math.max(0, Math.min(items.length - 1, startIndex));
+      setPlayerBackStack([]);
       audioRef.current?.pause();
       setAudioPlaying(false);
       setDirectLiveRoom(null);
@@ -959,26 +1085,30 @@ export default function App() {
       try {
         const d = await api.getVideoDetail(bvid);
         toast.dismiss(tid);
-        handlePlayVideo({
-          bvid: d.bvid,
-          aid: d.aid,
-          cid: d.cid,
-          title: d.title,
-          cover: d.cover,
-          owner_name: d.owner_name,
-          owner_mid: d.owner_mid,
-          owner_face: d.owner_face,
-          views: d.views,
-          danmaku: d.danmaku,
-          duration: d.duration,
-          pubdate: d.pubdate,
-          badge: "",
-        });
+        handlePlayVideo(
+          {
+            bvid: d.bvid,
+            aid: d.aid,
+            cid: d.cid,
+            title: d.title,
+            cover: d.cover,
+            owner_name: d.owner_name,
+            owner_mid: d.owner_mid,
+            owner_face: d.owner_face,
+            views: d.views,
+            danmaku: d.danmaku,
+            duration: d.duration,
+            pubdate: d.pubdate,
+            badge: "",
+          },
+          undefined,
+          { preserveBackStack: Boolean(activePlayerRef.current && !playerMinimized) },
+        );
       } catch (e) {
         toast.error(String(e), { id: tid });
       }
     },
-    [handlePlayVideo],
+    [handlePlayVideo, playerMinimized],
   );
 
   const handleSmartSearchSubmit = useCallback(
@@ -1244,6 +1374,9 @@ export default function App() {
     if (cachedCandidates.length >= 2) {
       const chosen =
         cachedCandidates[Math.floor(Math.random() * cachedCandidates.length)];
+      if (activePlayerRef.current && !playerMinimized && activePlayerRef.current.card.bvid !== chosen.bvid) {
+        pushPlayerSnapshot(activePlayerRef.current);
+      }
       setPlayerMinimized(false);
       setDirectLiveRoom(null);
       setActivePlayer({
@@ -1277,6 +1410,9 @@ export default function App() {
         return;
       }
       const chosen = candidates[Math.floor(Math.random() * candidates.length)];
+      if (activePlayerRef.current && !playerMinimized && activePlayerRef.current.card.bvid !== chosen.bvid) {
+        pushPlayerSnapshot(activePlayerRef.current);
+      }
       setPlayerMinimized(false);
       setDirectLiveRoom(null);
       setActivePlayer({
@@ -1289,7 +1425,7 @@ export default function App() {
     } catch (e) {
       toast.error(String(e), { id: tid, duration: 3000 });
     }
-  }, []);
+  }, [playerMinimized, pushPlayerSnapshot]);
 
   // Turn any VideoCard[] (Favorite Folder / Play Queue) directly into Music Room!
   const handleOpenMusicRoomWithList = useCallback(
@@ -1357,10 +1493,23 @@ export default function App() {
     [audioQueue],
   );
 
-  const handleOpenUpSpace = useCallback((mid: number, fallbackName?: string) => {
-    setActivePlayer(null);
-    setUpSpace({ mid, name: fallbackName });
-  }, []);
+  playMusicTrackByIndexRef.current = playMusicTrackByIndex;
+
+  const handleOpenUpSpace = useCallback(
+    (mid: number, fallbackName?: string) => {
+      const cur = activePlayerRef.current;
+      if (cur && !playerMinimized) {
+        const savedTime =
+          tabTimeMapRef.current[cur.card.bvid] ?? cur.initialTime;
+        setUpSpaceReturnPlayer({ ...cur, initialTime: savedTime });
+      } else {
+        setUpSpaceReturnPlayer(null);
+      }
+      setActivePlayer(null);
+      setUpSpace({ mid, name: fallbackName });
+    },
+    [playerMinimized],
+  );
 
   const handleToggleWatchLater = async (v: VideoCard) => {
     try {
@@ -1455,34 +1604,139 @@ export default function App() {
     toast.success(next ? "已开启专注模式" : "已恢复推荐主页");
   };
 
-  const handleWallpaperFile = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      const img = new Image();
-      img.onload = () => {
-        const maxW = 1920;
-        const scale = Math.min(1, maxW / img.width);
-        const c = document.createElement("canvas");
-        c.width = Math.round(img.width * scale);
-        c.height = Math.round(img.height * scale);
-        c.getContext("2d")?.drawImage(img, 0, 0, c.width, c.height);
-        updatePrefs({
-          backdrop_mode: "wallpaper",
-          wallpaper: "custom",
-          custom_wallpaper: c.toDataURL("image/jpeg", 0.84),
-        });
-        toast.success("已应用高清壁纸液态玻璃模式");
-      };
-      img.src = String(reader.result || "");
-    };
-    reader.readAsDataURL(file);
-    e.target.value = "";
-  };
+  const handleToggleGhostMode = useCallback(() => {
+    const next = !prefs.ghost_mode;
+    updatePrefs({ ghost_mode: next });
+    if (next) {
+      toast.success("已开启无痕幽灵观影：不上报播放历史与心跳，不污染首页算法");
+    } else {
+      toast.info("已关闭无痕幽灵模式，恢复正常云端进度同步");
+    }
+  }, [prefs.ghost_mode, updatePrefs]);
+
+  const handleCloseVideoTab = useCallback(
+    (id: string) => {
+      const savedPos = tabTimeMapRef.current[id];
+      const target =
+        videoTabs.find((t) => t.id === id) ||
+        (activePlayer?.card.bvid === id
+          ? { id, card: activePlayer.card, initialTime: savedPos ?? activePlayer.initialTime }
+          : null);
+      if (target) {
+        const entry = {
+          ...target,
+          initialTime: savedPos ?? target.initialTime,
+        };
+        setClosedVideoTabs((prev) =>
+          [entry, ...prev.filter((x) => x.id !== entry.id)].slice(0, 12),
+        );
+      }
+      const remaining = videoTabs.filter((t) => t.id !== id);
+      setVideoTabs(remaining);
+      if (activePlayer?.card.bvid === id) {
+        if (remaining.length > 0) {
+          const nextTab = remaining[remaining.length - 1];
+          setActivePlayer({
+            card: nextTab.card,
+            bangumiSeason: null,
+            playlist: null,
+            initialTime:
+              tabTimeMapRef.current[nextTab.id] ?? nextTab.initialTime,
+          });
+        } else {
+          setActivePlayer(null);
+          setPlayerMinimized(false);
+        }
+      }
+    },
+    [videoTabs, activePlayer],
+  );
+
+  const handleCloseAllVideoTabs = useCallback(() => {
+    if (videoTabs.length > 0) {
+      setClosedVideoTabs((prev) => [...videoTabs.slice().reverse(), ...prev].slice(0, 12));
+    }
+    setVideoTabs([]);
+    if (activePlayer && !activePlayer.offlineBundle) {
+      setActivePlayer(null);
+      setPlayerMinimized(false);
+    }
+    toast.info("已清空全部视频标签页（Ctrl+Shift+T 可恢复）");
+  }, [videoTabs, activePlayer]);
+
+  const handleReopenClosedTab = useCallback(() => {
+    setClosedVideoTabs((closed) => {
+      if (closed.length === 0) return closed;
+      const [last, ...rest] = closed;
+      setVideoTabs((tabs) => {
+        if (tabs.some((t) => t.id === last.id)) return tabs;
+        return [...tabs.slice(-7), last];
+      });
+      setDirectLiveRoom(null);
+      setPlayerMinimized(false);
+      setActivePlayer({
+        card: last.card,
+        bangumiSeason: null,
+        playlist: null,
+        initialTime: last.initialTime,
+      });
+      toast.success(`已恢复标签页：${last.card.title.slice(0, 22)}`);
+      return rest;
+    });
+  }, []);
+
+  const followedMidSet = useMemo(
+    () => new Set(followingUps.map((u) => u.mid)),
+    [followingUps],
+  );
 
   const currentEntry = feedCache[feedKey];
-  const currentVideos = currentEntry?.videos ?? [];
+  const rawCurrentVideos = currentEntry?.videos ?? [];
+  const { items: currentVideos, hiddenCount: currentPurifyHidden } = useMemo(() => {
+    if (activeTab !== "recommend") {
+      return { items: rawCurrentVideos, hiddenCount: 0 };
+    }
+    return purifyVideoList(rawCurrentVideos, prefs, followedMidSet);
+  }, [activeTab, rawCurrentVideos, prefs, followedMidSet]);
+
+  const activeBatchState = rcmdHistory[feedKey];
+  const handlePrevRcmdBatch = useCallback(() => {
+    const st = rcmdHistory[feedKey];
+    if (!st || st.idx <= 0) return;
+    const nextIdx = st.idx - 1;
+    const targetBatch = st.batches[nextIdx];
+    setRcmdHistory((prev) => ({
+      ...prev,
+      [feedKey]: { ...prev[feedKey], idx: nextIdx },
+    }));
+    setFeedCache((prev) => ({
+      ...prev,
+      [feedKey]: {
+        ...(prev[feedKey] ?? { page: 1, offset: "" }),
+        videos: targetBatch,
+      },
+    }));
+    mainRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+  }, [rcmdHistory, feedKey]);
+
+  const handleNextRcmdBatch = useCallback(() => {
+    const st = rcmdHistory[feedKey];
+    if (!st || st.idx >= st.batches.length - 1) return;
+    const nextIdx = st.idx + 1;
+    const targetBatch = st.batches[nextIdx];
+    setRcmdHistory((prev) => ({
+      ...prev,
+      [feedKey]: { ...prev[feedKey], idx: nextIdx },
+    }));
+    setFeedCache((prev) => ({
+      ...prev,
+      [feedKey]: {
+        ...(prev[feedKey] ?? { page: 1, offset: "" }),
+        videos: targetBatch,
+      },
+    }));
+    mainRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+  }, [rcmdHistory, feedKey]);
   const currentError = errorKeys[feedKey] ?? null;
   const isCurrentLoading = Boolean(
     activeTab === "dynamic" ||
@@ -1513,12 +1767,16 @@ export default function App() {
     }
     const nextPage =
       activeTab === "recommend" ? (currentEntry?.page ?? 1) + 1 : 1;
+    if (activeTab === "recommend") {
+      mainRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+    }
     fetchFeed(activeTab, hotSub, rankRid, {
       force: true,
       nextPage,
       regionRid: homeRid,
     });
   };
+  handleGlobalRefreshRef.current = handleGlobalRefresh;
 
   const canLoadMore =
     !isCurrentLoading &&
@@ -1569,27 +1827,6 @@ export default function App() {
   return (
     <MotionConfig reducedMotion="user">
       <div className="app-shell relative w-full h-full overflow-hidden">
-        {/* Global SVG Optical Edge Refraction Filter for Liquid Glass 2.0 Floating Docks */}
-        <svg className="absolute w-0 h-0 pointer-events-none" aria-hidden="true">
-          <defs>
-            <filter id="lg-refract" x="-10%" y="-10%" width="120%" height="120%">
-              <feTurbulence
-                type="fractalNoise"
-                baseFrequency="0.012 0.032"
-                numOctaves="2"
-                seed="7"
-                result="noise"
-              />
-              <feDisplacementMap
-                in="SourceGraphic"
-                in2="noise"
-                scale="6"
-                xChannelSelector="R"
-                yChannelSelector="G"
-              />
-            </filter>
-          </defs>
-        </svg>
         {/* Optional Real Local Photo OR Dynamic Looping Video Wallpaper Layer */}
         {hasWallpaper && (
           <div className="pointer-events-none fixed inset-0 z-0">
@@ -1618,14 +1855,6 @@ export default function App() {
             />
           </div>
         )}
-
-        <input
-          ref={wallpaperInputRef}
-          type="file"
-          accept="image/*"
-          className="hidden"
-          onChange={handleWallpaperFile}
-        />
 
         <audio
           ref={audioRef}
@@ -1658,6 +1887,9 @@ export default function App() {
           activeTab={activeTab}
           onSelectTab={(tab) => {
             if (activePlayer && !playerMinimized) setActivePlayer(null);
+            setPlayerBackStack([]);
+            setUpSpaceReturnPlayer(null);
+            setSearchReturnPlayer(null);
             setDirectLiveRoom(null);
             setUpSpace(null);
             setInSearch(false);
@@ -1668,19 +1900,39 @@ export default function App() {
           inPlayer={isFullPlayer}
           contextLabel={contextLabel}
           canGoBack={canGoBack}
-          onGoBack={() => {
-            if (isFullPlayer) {
-              setActivePlayer(null);
-              setPlayerMinimized(false);
-              refreshContinueAndFollowings();
-            } else if (upSpace) setUpSpace(null);
-            else if (inSearch) {
-              setInSearch(false);
-              setSearchQuery("");
-            }
-          }}
+          backTooltip={
+            isFullPlayer && playerBackStack.length > 0
+              ? `返回上一个视频：${playerBackStack[playerBackStack.length - 1].card.title}`
+              : upSpace && upSpaceReturnPlayer
+                ? `返回视频：${upSpaceReturnPlayer.card.title}`
+                : inSearch && searchReturnPlayer
+                  ? `返回视频：${searchReturnPlayer.card.title}`
+                  : "返回"
+          }
+          onGoBack={handleNavigateBack}
           videoTabs={topVideoTabs}
+          closedTabsCount={closedVideoTabs.length}
           onSwitchVideoTab={(id) => {
+            // Preserve the currently playing video in tabs along with its live playback position!
+            if (
+              activePlayer &&
+              !activePlayer.offlineBundle &&
+              activePlayer.card.bvid !== id
+            ) {
+              const curBvid = activePlayer.card.bvid;
+              const curPos = tabTimeMapRef.current[curBvid] ?? activePlayer.initialTime;
+              setVideoTabs((prev) => {
+                if (prev.some((t) => t.id === curBvid)) {
+                  return prev.map((t) =>
+                    t.id === curBvid ? { ...t, initialTime: curPos } : t,
+                  );
+                }
+                return [
+                  ...prev.slice(-7),
+                  { id: curBvid, card: activePlayer.card, initialTime: curPos },
+                ];
+              });
+            }
             const found = videoTabs.find((t) => t.id === id);
             if (found) {
               setDirectLiveRoom(null);
@@ -1689,17 +1941,13 @@ export default function App() {
                 card: found.card,
                 bangumiSeason: null,
                 playlist: null,
-                initialTime: found.initialTime,
+                initialTime: tabTimeMapRef.current[id] ?? found.initialTime,
               });
             }
           }}
-          onCloseVideoTab={(id) => {
-            setVideoTabs((prev) => prev.filter((t) => t.id !== id));
-            if (activePlayer?.card.bvid === id) {
-              setActivePlayer(null);
-              setPlayerMinimized(false);
-            }
-          }}
+          onCloseVideoTab={handleCloseVideoTab}
+          onCloseAllVideoTabs={handleCloseAllVideoTabs}
+          onReopenClosedTab={handleReopenClosedTab}
           onPopoutVideoTab={(id) => {
             const found =
               videoTabs.find((t) => t.id === id)?.card ||
@@ -1713,29 +1961,31 @@ export default function App() {
               }
             }
           }}
+          ghostMode={Boolean(prefs.ghost_mode)}
+          onToggleGhostMode={handleToggleGhostMode}
           specialCareCount={specialCareCount}
           hasUpdate={Boolean(updateInfo?.has_update)}
           onOpenUpdate={() => setUpdateModalOpen(true)}
           searchQuery={inSearch ? searchQuery : ""}
           onSubmitSearch={handleSmartSearchSubmit}
           searchInputRef={searchInputRef}
+          showRefresh={Boolean(
+            inSearch ||
+              upSpace ||
+              activeTab !== "recommend" ||
+              subBarScrolledOut,
+          )}
+          refreshTooltip={
+            !inSearch && !upSpace && activeTab === "recommend"
+              ? "换一批推荐并回到顶部 (F5)"
+              : "刷新当前页面 (F5)"
+          }
+          onRefresh={handleGlobalRefresh}
+          refreshing={isCurrentLoading}
           theme={prefs.theme}
           onToggleTheme={() =>
             updatePrefs({ theme: prefs.theme === "light" ? "dark" : "light" })
           }
-          hasWallpaper={hasWallpaper}
-          onPickWallpaper={() => {
-            if (hasWallpaper) {
-              updatePrefs({
-                backdrop_mode: "acrylic",
-                wallpaper: "none",
-                custom_wallpaper: "",
-              });
-              toast.info("已切换回 Windows 原生亚克力透底玻璃");
-            } else {
-              wallpaperInputRef.current?.click();
-            }
-          }}
           profile={profile}
           accounts={accounts}
           onSwitchAccount={handleSwitchAccount}
@@ -1784,6 +2034,8 @@ export default function App() {
           onScroll={(e) => {
             const st = e.currentTarget.scrollTop;
             const delta = st - lastScrollTopRef.current;
+            const pastSub = st > 110;
+            if (pastSub !== subBarScrolledOut) setSubBarScrolledOut(pastSub);
             if (st < 80) {
               if (scrolledDown) setScrolledDown(false);
             } else if (delta > 10 && st > 140) {
@@ -1796,20 +2048,20 @@ export default function App() {
           className={
             isFullPlayer || Boolean(directLiveRoom)
               ? "hidden"
-              : `relative z-10 w-full h-full overflow-y-auto kino-scroll pt-[78px] ${
-                  prefs.nav_dock_position === "left"
-                    ? "pl-[86px] pr-6 md:pr-8 pb-12"
-                    : "px-6 md:px-8 pb-24"
+              : `relative z-10 w-full h-full overflow-y-auto kino-scroll pt-[74px] ${
+                  prefs.nav_dock_position === "bottom"
+                    ? "px-6 md:px-8 pb-24"
+                    : "pl-[90px] pr-6 md:pr-8 pb-12"
                 }`
           }
         >
-          {/* Contextual Sub-Bar: Home Partition Channels / Hot / Ranking */}
+          {/* Contextual Sub-Bar: Floating Liquid Glass Pill Tabs with Crystal Pearl Lens */}
           {!inSearch && !upSpace && (
             <>
               {activeTab === "recommend" && !prefs.zen_mode && (
-                <div className="mb-4 flex items-center justify-between gap-3 flex-wrap">
+                <div className="mb-5 flex items-center justify-between gap-3 flex-wrap">
                   <div className="min-w-0 flex-1">
-                    <HorizontalRail innerClassName="flex items-center gap-1">
+                    <HorizontalRail innerClassName="flex items-center gap-1 py-0.5">
                       <div className="lg-capsule p-1 rounded-full inline-flex items-center gap-0.5 shrink-0">
                         {[
                           { rid: 0, label: "为你推荐" },
@@ -1831,7 +2083,7 @@ export default function App() {
                               className="relative z-10 h-7.5 px-3.5 rounded-full text-[12.5px] shrink-0 pressable"
                               style={{
                                 color: active
-                                  ? "var(--surface-active-fg)"
+                                  ? "var(--lens-fg)"
                                   : "var(--fg-secondary)",
                                 fontWeight: active ? 600 : 500,
                               }}
@@ -1854,20 +2106,30 @@ export default function App() {
                       </div>
                     </HorizontalRail>
                   </div>
-                  <button
-                    type="button"
-                    onClick={handleMealBlindBox}
-                    title="不知道看什么？随机挑一个 10–25 分钟优质下饭视频"
-                    className="lg-capsule h-9.5 px-3.5 rounded-full inline-flex items-center gap-1.5 text-[12.5px] font-semibold pressable shrink-0"
-                    style={{ color: "var(--fg)" }}
-                  >
-                    <Utensils
-                      size={13.5}
-                      className="relative z-10"
-                      style={{ color: "var(--brand)" }}
+                  <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                    <FeedPurifyControls
+                      prefs={prefs}
+                      onUpdatePrefs={updatePrefs}
+                      hiddenCount={currentPurifyHidden}
+                      showBatchNav
+                      batchIndex={activeBatchState?.idx ?? 0}
+                      batchTotal={activeBatchState?.batches.length ?? 0}
+                      loadingBatch={isCurrentLoading}
+                      onPrevBatch={handlePrevRcmdBatch}
+                      onNextBatch={handleNextRcmdBatch}
+                      onFreshBatch={handleGlobalRefresh}
                     />
-                    <span className="relative z-10">下饭盲盒</span>
-                  </button>
+                    <button
+                      type="button"
+                      onClick={handleMealBlindBox}
+                      title="不知道看什么？随机挑一个 10–25 分钟优质下饭视频"
+                      className="lg-capsule h-8.5 px-3.5 rounded-full inline-flex items-center gap-1.5 text-[12px] font-medium pressable shrink-0"
+                      style={{ color: "var(--fg)" }}
+                    >
+                      <Utensils size={12.5} className="relative z-10" />
+                      <span className="relative z-10">下饭盲盒</span>
+                    </button>
+                  </div>
                 </div>
               )}
 
@@ -1890,7 +2152,7 @@ export default function App() {
                             className="relative z-10 h-8 px-3.5 rounded-full text-[12.5px] pressable"
                             style={{
                               color: active
-                                ? "var(--surface-active-fg)"
+                                ? "var(--lens-fg)"
                                 : "var(--fg-secondary)",
                               fontWeight: active ? 600 : 500,
                             }}
@@ -1936,7 +2198,7 @@ export default function App() {
                             className="relative z-10 h-8 px-3.5 rounded-full text-[12.5px] shrink-0 pressable"
                             style={{
                               color: active
-                                ? "var(--surface-active-fg)"
+                                ? "var(--lens-fg)"
                                 : "var(--fg-secondary)",
                               fontWeight: active ? 600 : 500,
                             }}
@@ -1993,9 +2255,13 @@ export default function App() {
                 key={`search-${searchQuery}`}
                 keyword={searchQuery}
                 refreshToken={refreshToken}
+                prefs={prefs}
+                onUpdatePrefs={updatePrefs}
+                followedMids={followedMidSet}
                 blockedUpMids={blockedUpMids}
                 blockedKeywords={prefs.blocked_keywords}
                 onPlayVideo={(v) => handlePlayVideo(v)}
+                onOpenInTab={handleOpenInTab}
                 onOpenBangumi={handleOpenBangumiSeason}
                 onOpenLive={(room) => setDirectLiveRoom(room)}
                 onOpenUpSpace={handleOpenUpSpace}
@@ -2062,12 +2328,20 @@ export default function App() {
                 }
                 blockedUpMids={blockedUpMids}
                 blockedKeywords={prefs.blocked_keywords}
-                minDuration={
-                  activeTab === "recommend" ? prefs.min_rcmd_duration || 0 : 0
+                minDuration={0}
+                minViews={0}
+                purifiedHiddenCount={currentPurifyHidden}
+                onResetPurify={() =>
+                  updatePrefs({
+                    hide_charging_videos: false,
+                    min_like_ratio: 0,
+                    min_rcmd_likes: 0,
+                    min_rcmd_duration: 0,
+                    min_rcmd_views: 0,
+                    hide_short_vertical: false,
+                  })
                 }
-                minViews={
-                  activeTab === "recommend" ? prefs.min_rcmd_views || 0 : 0
-                }
+                onFreshBatch={handleGlobalRefresh}
                 hoverVideoPreview={prefs.hover_video_preview !== false}
                 onPlayVideo={(v) => handlePlayVideo(v)}
                 onOpenInTab={handleOpenInTab}
@@ -2103,72 +2377,14 @@ export default function App() {
           </Suspense>
         </main>
 
-        {/* SINGLE SUBTLE BOTTOM-RIGHT FLOATING LIQUID GLASS ACTION PILL */}
-        {!isFullPlayer && (
-          <div className="fixed right-5 bottom-5 z-30 flex items-center gap-2 select-none">
-            {["recommend", "hot", "ranking"].includes(activeTab) &&
-              !inSearch &&
-              !upSpace &&
-              !(prefs.zen_mode && activeTab === "recommend") && (
-                <div
-                  className="lg-capsule h-10 p-1 rounded-full flex items-center gap-0.5"
-                  style={{ color: "var(--fg-secondary)" }}
-                >
-                  <button
-                    onClick={() => updatePrefs({ grid_columns: 4 })}
-                    title="4 列舒展视图"
-                    className={`relative z-10 w-8 h-8 rounded-full flex items-center justify-center pressable ${
-                      prefs.grid_columns === 4 ? "lg-lens" : ""
-                    }`}
-                    style={{
-                      color:
-                        prefs.grid_columns === 4
-                          ? "var(--surface-active-fg)"
-                          : undefined,
-                    }}
-                  >
-                    <LayoutGrid size={14} className="relative z-10" />
-                  </button>
-                  <button
-                    onClick={() => updatePrefs({ grid_columns: 5 })}
-                    title="5 列高密视图"
-                    className={`relative z-10 w-8 h-8 rounded-full flex items-center justify-center pressable ${
-                      prefs.grid_columns === 5 || prefs.grid_columns === 0
-                        ? "lg-lens"
-                        : ""
-                    }`}
-                    style={{
-                      color:
-                        prefs.grid_columns === 5 || prefs.grid_columns === 0
-                          ? "var(--surface-active-fg)"
-                          : undefined,
-                    }}
-                  >
-                    <Grid3x3 size={14} className="relative z-10" />
-                  </button>
-                </div>
-              )}
-
-            <button
-              onClick={handleGlobalRefresh}
-              title="换一换 / 刷新"
-              className="lg-orb w-10 h-10 rounded-full flex items-center justify-center pressable hover:text-[var(--brand)]"
-              style={{ color: "var(--fg-secondary)" }}
-            >
-              <RotateCw
-                size={15.5}
-                strokeWidth={2}
-                className={`relative z-10 ${isCurrentLoading ? "animate-spin" : ""}`}
-              />
-            </button>
-          </div>
-        )}
-
-        {/* FLAGSHIP SUSPENDED FLOATING LIQUID GLASS 2.0 NAVIGATION DOCK (Bottom Island / Left Pillar) */}
+        {/* ARCHITECTURAL FROSTED NAVIGATION SIDEBAR (Default: Left 74px Rail; Optional: Bottom Bar) */}
         <FloatingNavDock
           activeTab={activeTab}
           onSelectTab={(tab) => {
             if (activePlayer && !playerMinimized) setActivePlayer(null);
+            setPlayerBackStack([]);
+            setUpSpaceReturnPlayer(null);
+            setSearchReturnPlayer(null);
             setDirectLiveRoom(null);
             setUpSpace(null);
             setInSearch(false);
@@ -2177,22 +2393,22 @@ export default function App() {
           zenMode={prefs.zen_mode}
           canGoBack={canGoBack}
           hidden={isFullPlayer || Boolean(directLiveRoom)}
-          position={prefs.nav_dock_position === "left" ? "left" : "bottom"}
+          position={prefs.nav_dock_position === "bottom" ? "bottom" : "left"}
           autohide={prefs.nav_dock_autohide !== false}
           scrolledDown={scrolledDown}
           onTogglePosition={() => {
             const next =
-              prefs.nav_dock_position === "left" ? "bottom" : "left";
+              prefs.nav_dock_position === "bottom" ? "left" : "bottom";
             updatePrefs({ nav_dock_position: next });
             toast.info(
               next === "left"
-                ? "已切换为左侧悬浮玻璃竖岛"
-                : "已切换为底部悬浮液态玻璃岛",
+                ? "已切换为左侧极简磨砂侧边栏"
+                : "已切换为底部悬浮导航栏",
             );
           }}
           playQueueCount={playQueue.length}
           onOpenPlayQueue={() => setPlayQueueOpen(true)}
-          onMealBlindBox={handleMealBlindBox}
+          onOpenSettings={() => setSettingsOpen(true)}
         />
 
         {/* FLOATING BOTTOM-CENTER LIQUID GLASS COMPANION RADIO */}
@@ -2204,7 +2420,7 @@ export default function App() {
           liftAboveDock={
             !isFullPlayer &&
             !directLiveRoom &&
-            prefs.nav_dock_position !== "left"
+            prefs.nav_dock_position === "bottom"
           }
           onOpenMusicRoom={() => setMusicRoomOpen(true)}
           onResumeVideo={() => {
@@ -2318,16 +2534,34 @@ export default function App() {
               initialTime={activePlayer.initialTime}
               prefs={prefs}
               onUpdatePrefs={updatePrefs}
+              onBack={handleNavigateBack}
               onClose={() => {
                 setActivePlayer(null);
+                setPlayerBackStack([]);
                 setPlayerMinimized(false);
                 refreshContinueAndFollowings();
               }}
-              onSwitchVideo={(next) =>
-                setActivePlayer({ card: next, bangumiSeason: null, playlist: null })
-              }
+              onSwitchVideo={(next) => {
+                const cur = activePlayerRef.current;
+                if (cur && cur.card.bvid !== next.bvid) {
+                  pushPlayerSnapshot(cur);
+                }
+                setActivePlayer({
+                  card: next,
+                  bangumiSeason: null,
+                  playlist: null,
+                });
+              }}
               onOpenUpSpace={handleOpenUpSpace}
               onSearchTag={(tag) => {
+                const cur = activePlayerRef.current;
+                if (cur && !playerMinimized) {
+                  const savedTime =
+                    tabTimeMapRef.current[cur.card.bvid] ?? cur.initialTime;
+                  setSearchReturnPlayer({ ...cur, initialTime: savedTime });
+                } else {
+                  setSearchReturnPlayer(null);
+                }
                 setActivePlayer(null);
                 setUpSpace(null);
                 setSearchQuery(tag);
@@ -2338,6 +2572,9 @@ export default function App() {
                 activePlayer.fromMealBox ? handleMealBlindBox : undefined
               }
               onEnqueueBatchCache={handleEnqueueBatchCache}
+              onProgressTick={(bvid, timeSec) => {
+                tabTimeMapRef.current[bvid] = timeSec;
+              }}
               onRequireLogin={() => setLoginOpen(true)}
             />
           )}
@@ -2572,9 +2809,20 @@ export default function App() {
             fetchFeed(activeTab, hotSub, rankRid, { force: true });
           }}
         />
-        <SettingsModal
+        <SettingsCenterModal
           open={settingsOpen}
           prefs={prefs}
+          accounts={accounts}
+          onSwitchAccount={handleSwitchAccount}
+          onAccountsChanged={() => {
+            api.listAccounts().then(setAccounts).catch(() => {});
+            api.getProfile().then(setProfile).catch(() => {});
+          }}
+          onUpdateFound={(res) => {
+            setUpdateInfo(res);
+            setSettingsOpen(false);
+            setUpdateModalOpen(true);
+          }}
           onClose={() => {
             setSettingsOpen(false);
             api

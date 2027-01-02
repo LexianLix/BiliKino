@@ -14,6 +14,10 @@ export interface VideoCard {
   duration: number;
   pubdate: number;
   badge: string;
+  likes?: number;
+  is_charging_arc?: boolean;
+  invalid?: boolean;
+  snapshot_restored?: boolean;
 }
 
 export interface VideoPagePart {
@@ -642,6 +646,44 @@ export interface UpdateDownloadProgress {
   error: string;
 }
 
+export interface PostedCommentResult {
+  rpid: number;
+  message: string;
+}
+
+export interface CommentVisibilityResult {
+  status: "visible" | "shadow_hidden" | "uncertain" | string;
+  detail: string;
+  checked_at: number;
+}
+
+export interface FavSnapshotItem {
+  bvid: string;
+  aid: number;
+  title: string;
+  cover: string;
+  owner_name: string;
+  owner_mid: number;
+  intro: string;
+  duration: number;
+  folder_id: number;
+  folder_title: string;
+  captured_at: number;
+  invalid: boolean;
+}
+
+export interface FavSnapshotSyncResult {
+  folders_scanned: number;
+  items_snapshotted: number;
+  invalid_detected: number;
+  total_snapshots: number;
+}
+
+export interface SponsorStats {
+  total_saved_seconds: number;
+  total_skipped_count: number;
+}
+
 export interface UserProfile {
   logged_in: boolean;
   mid: number;
@@ -802,6 +844,16 @@ export interface UserPreferences {
   live_hide_gifts?: boolean;
   live_low_latency?: boolean;
   live_default_qn?: number;
+  // v1.5.0 Commercial-Grade Desktop & 2026 Pain-Point Controls
+  ghost_mode?: boolean;
+  hide_charging_videos?: boolean;
+  min_like_ratio?: number;
+  min_rcmd_likes?: number;
+  exempt_followed_ups?: boolean;
+  search_purify_enabled?: boolean;
+  season_play_mode?: "order" | "reverse" | "loop_one" | "stop_after";
+  comment_blocked_words?: string;
+  strip_comment_blue_words?: boolean;
 }
 
 export const DEFAULT_PREFS: UserPreferences = {
@@ -830,7 +882,7 @@ export const DEFAULT_PREFS: UserPreferences = {
   custom_wallpaper: "",
   backdrop_mode: "acrylic",
   theme_preset: "acrylic",
-  glass_opacity: 0.20,
+  glass_opacity: 0.68,
   ambient_glow: true,
   block_pcdn: true,
   preferred_codec: "auto",
@@ -847,7 +899,7 @@ export const DEFAULT_PREFS: UserPreferences = {
   skip_outro_sec: 0,
   auto_play_next: true,
   clipboard_sniff: false,
-  nav_dock_position: "bottom",
+  nav_dock_position: "left",
   nav_dock_autohide: true,
   min_rcmd_views: 0,
   hide_dynamic_ads: true,
@@ -884,6 +936,15 @@ export const DEFAULT_PREFS: UserPreferences = {
   live_hide_gifts: false,
   live_low_latency: true,
   live_default_qn: 10000,
+  ghost_mode: false,
+  hide_charging_videos: false,
+  min_like_ratio: 0,
+  min_rcmd_likes: 0,
+  exempt_followed_ups: true,
+  search_purify_enabled: false,
+  season_play_mode: "order",
+  comment_blocked_words: "",
+  strip_comment_blue_words: true,
 };
 
 export function probeCodecSupport(): { allowAv1: boolean; allowHevc: boolean } {
@@ -1364,4 +1425,28 @@ export const api = {
     invoke<SubtitleBundle>("get_subtitle_bundle", { bvid, cid }),
   fetchSubtitleTrack: (url: string) =>
     invoke<SubtitleCue[]>("fetch_subtitle_track", { url }),
+  // v1.5.0 Commercial-Grade Desktop & 2026 Pain-Point APIs
+  postCommentWithRpid: (oid: number, message: string) =>
+    invoke<PostedCommentResult>("post_comment_with_rpid", { oid, message }),
+  checkCommentVisibility: (oid: number, rpid: number, root?: number | null) =>
+    invoke<CommentVisibilityResult>("check_comment_visibility", {
+      oid,
+      rpid,
+      root: root ?? null,
+    }),
+  getFavSnapshots: (keyword?: string | null, invalidOnly?: boolean) =>
+    invoke<FavSnapshotItem[]>("get_fav_snapshots", {
+      keyword: keyword ?? null,
+      invalidOnly: invalidOnly ?? false,
+    }),
+  syncAllFavSnapshots: () =>
+    invoke<FavSnapshotSyncResult>("sync_all_fav_snapshots"),
+  recoverInvalidVideoMeta: (bvid: string, aid = 0) =>
+    invoke<FavSnapshotItem | null>("recover_invalid_video_meta", { bvid, aid }),
+  exportFavSnapshots: (format: "csv" | "json") =>
+    invoke<string>("export_fav_snapshots", { format }),
+  recordSponsorSaved: (seconds: number) =>
+    invoke<SponsorStats>("record_sponsor_saved", { seconds }),
+  getSponsorStats: () => invoke<SponsorStats>("get_sponsor_stats"),
+  exportDiagnosticReport: () => invoke<string>("export_diagnostic_report"),
 };

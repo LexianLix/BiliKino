@@ -90,7 +90,7 @@ fn default_theme_preset() -> String {
     "acrylic".to_string()
 }
 fn default_glass_opacity() -> f64 {
-    0.20
+    0.68
 }
 fn default_danmaku_area() -> f64 {
     0.75
@@ -102,7 +102,7 @@ fn default_volume_boost() -> f64 {
     1.0
 }
 fn default_nav_dock_position() -> String {
-    "bottom".to_string()
+    "left".to_string()
 }
 fn default_eq_preset() -> String {
     "flat".to_string()
@@ -139,6 +139,36 @@ fn default_live_dm_font_size() -> u32 {
 }
 fn default_live_qn() -> u64 {
     10000
+}
+
+fn default_season_play_mode() -> String {
+    "order".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FavSnapshotItem {
+    pub bvid: String,
+    #[serde(default)]
+    pub aid: u64,
+    pub title: String,
+    #[serde(default)]
+    pub cover: String,
+    #[serde(default)]
+    pub owner_name: String,
+    #[serde(default)]
+    pub owner_mid: u64,
+    #[serde(default)]
+    pub intro: String,
+    #[serde(default)]
+    pub duration: u64,
+    #[serde(default)]
+    pub folder_id: u64,
+    #[serde(default)]
+    pub folder_title: String,
+    #[serde(default)]
+    pub captured_at: u64,
+    #[serde(default)]
+    pub invalid: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -374,6 +404,25 @@ pub struct UserPreferences {
     pub live_low_latency: bool,
     #[serde(default = "default_live_qn")]
     pub live_default_qn: u64,
+    // v1.5.0 Commercial-Grade Desktop & 2026 Pain-Point Controls
+    #[serde(default)]
+    pub ghost_mode: bool,
+    #[serde(default)]
+    pub hide_charging_videos: bool,
+    #[serde(default)]
+    pub min_like_ratio: f64, // 0.0 .. 20.0 (%)
+    #[serde(default)]
+    pub min_rcmd_likes: u64,
+    #[serde(default = "default_true")]
+    pub exempt_followed_ups: bool,
+    #[serde(default)]
+    pub search_purify_enabled: bool,
+    #[serde(default = "default_season_play_mode")]
+    pub season_play_mode: String, // "order" | "reverse" | "loop_one" | "stop_after"
+    #[serde(default)]
+    pub comment_blocked_words: String,
+    #[serde(default = "default_true")]
+    pub strip_comment_blue_words: bool,
 }
 
 impl Default for UserPreferences {
@@ -404,7 +453,7 @@ impl Default for UserPreferences {
             custom_wallpaper: String::new(),
             backdrop_mode: "acrylic".to_string(),
             theme_preset: "acrylic".to_string(),
-            glass_opacity: 0.20,
+            glass_opacity: 0.68,
             ambient_glow: true,
             block_pcdn: true,
             preferred_codec: "auto".to_string(),
@@ -421,7 +470,7 @@ impl Default for UserPreferences {
             skip_outro_sec: 0,
             auto_play_next: true,
             clipboard_sniff: false,
-            nav_dock_position: "bottom".to_string(),
+            nav_dock_position: "left".to_string(),
             nav_dock_autohide: true,
             min_rcmd_views: 0,
             hide_dynamic_ads: true,
@@ -458,6 +507,15 @@ impl Default for UserPreferences {
             live_hide_gifts: false,
             live_low_latency: true,
             live_default_qn: 10000,
+            ghost_mode: false,
+            hide_charging_videos: false,
+            min_like_ratio: 0.0,
+            min_rcmd_likes: 0,
+            exempt_followed_ups: true,
+            search_purify_enabled: false,
+            season_play_mode: "order".to_string(),
+            comment_blocked_words: String::new(),
+            strip_comment_blue_words: true,
         }
     }
 }
@@ -474,6 +532,8 @@ pub struct BackupBundle {
     pub skip_rules: HashMap<String, SeriesSkipRule>,
     #[serde(default)]
     pub video_notes: Vec<VideoNote>,
+    #[serde(default)]
+    pub fav_snapshots: HashMap<String, FavSnapshotItem>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -500,7 +560,15 @@ pub struct PersistedState {
     #[serde(default)]
     pub watch_sessions: Vec<WatchSessionEntry>,
     #[serde(default)]
+    pub fav_snapshots: HashMap<String, FavSnapshotItem>,
+    #[serde(default)]
+    pub sponsor_saved_seconds: u64,
+    #[serde(default)]
+    pub sponsor_skipped_count: u64,
+    #[serde(default)]
     pub window_bounds: Option<WindowBounds>,
+    #[serde(default)]
+    pub ui_redesign_v15: bool,
     #[serde(default)]
     pub prefs: UserPreferences,
 }
@@ -517,11 +585,24 @@ impl StateStore {
             .join("BiliKino");
         let _ = fs::create_dir_all(&base);
         let path = base.join("state.json");
-        let state = fs::read_to_string(&path)
+        let mut state = fs::read_to_string(&path)
             .ok()
             .and_then(|raw| serde_json::from_str::<PersistedState>(&raw).ok())
             .unwrap_or_default();
-        Self { path, state }
+        let mut migrated = false;
+        if !state.ui_redesign_v15 {
+            state.ui_redesign_v15 = true;
+            state.prefs.nav_dock_position = "left".to_string();
+            if state.prefs.glass_opacity < 0.50 {
+                state.prefs.glass_opacity = 0.68;
+            }
+            migrated = true;
+        }
+        let store = Self { path, state };
+        if migrated {
+            store.save();
+        }
+        store
     }
 
     pub fn save(&self) {
@@ -634,6 +715,7 @@ impl StateStore {
             special_care_ups: self.state.special_care_ups.clone(),
             skip_rules: self.state.skip_rules.clone(),
             video_notes: self.state.video_notes.clone(),
+            fav_snapshots: self.state.fav_snapshots.clone(),
         };
         serde_json::to_string_pretty(&bundle).map_err(|e| format!("序列化备份失败: {}", e))
     }
@@ -654,6 +736,9 @@ impl StateStore {
         }
         if !bundle.video_notes.is_empty() {
             self.state.video_notes = bundle.video_notes;
+        }
+        for (k, v) in bundle.fav_snapshots {
+            self.state.fav_snapshots.entry(k).or_insert(v);
         }
         self.save();
         Ok(bundle.prefs)
@@ -686,7 +771,7 @@ impl StateStore {
     }
 
     pub fn record_watch_session(&mut self, entry: WatchSessionEntry) {
-        if entry.duration_sec < 5 {
+        if self.state.prefs.ghost_mode || entry.duration_sec < 5 {
             return;
         }
         // Merge if same bvid & same date & same hour within last 10 minutes
@@ -783,10 +868,72 @@ impl StateStore {
     }
 
     pub fn record_history(&mut self, item: LocalHistoryItem) {
+        if self.state.prefs.ghost_mode {
+            return;
+        }
         self.state.history.retain(|h| h.bvid != item.bvid);
         self.state.history.insert(0, item);
         self.state.history.truncate(120);
         self.save();
+    }
+
+    pub fn upsert_fav_snapshots(&mut self, items: Vec<FavSnapshotItem>) -> usize {
+        let mut inserted = 0usize;
+        for item in items {
+            if item.bvid.is_empty() || item.title.is_empty() || item.title == "已失效视频" {
+                continue;
+            }
+            if let Some(existing) = self.state.fav_snapshots.get_mut(&item.bvid) {
+                existing.title = item.title;
+                if !item.cover.is_empty() {
+                    existing.cover = item.cover;
+                }
+                if !item.owner_name.is_empty() {
+                    existing.owner_name = item.owner_name;
+                }
+                if item.owner_mid > 0 {
+                    existing.owner_mid = item.owner_mid;
+                }
+                if !item.intro.is_empty() {
+                    existing.intro = item.intro;
+                }
+                if item.duration > 0 {
+                    existing.duration = item.duration;
+                }
+                if item.folder_id > 0 {
+                    existing.folder_id = item.folder_id;
+                }
+                if !item.folder_title.is_empty() {
+                    existing.folder_title = item.folder_title;
+                }
+                existing.captured_at = item.captured_at;
+                existing.invalid = false;
+            } else {
+                self.state.fav_snapshots.insert(item.bvid.clone(), item);
+                inserted += 1;
+            }
+        }
+        if self.state.fav_snapshots.len() > 8000 {
+            let mut entries: Vec<(String, u64, bool)> = self
+                .state
+                .fav_snapshots
+                .iter()
+                .map(|(k, v)| (k.clone(), v.captured_at, v.invalid))
+                .collect();
+            // Always prioritize keeping invalidated snapshots! Evict oldest valid entries first.
+            entries.sort_by_key(|(_, ts, inv)| (*inv, *ts));
+            for (k, _, _) in entries.into_iter().take(500) {
+                self.state.fav_snapshots.remove(&k);
+            }
+        }
+        inserted
+    }
+
+    pub fn record_sponsor_saved(&mut self, seconds: u64) -> (u64, u64) {
+        self.state.sponsor_saved_seconds = self.state.sponsor_saved_seconds.saturating_add(seconds);
+        self.state.sponsor_skipped_count = self.state.sponsor_skipped_count.saturating_add(1);
+        self.save();
+        (self.state.sponsor_saved_seconds, self.state.sponsor_skipped_count)
     }
 
     pub fn remove_history(&mut self, bvid: &str) {

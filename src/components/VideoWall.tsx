@@ -321,7 +321,7 @@ function BewlyCard({
         </div>
       )}
 
-      {/* Clean 16:9 Large R-Corner Liquid Glass Media Frame (20px squircle + Muted Video Preview + Scrub) */}
+      {/* Clean 16:9 Architectural Media Frame (14px radius + subtle bottom scrim for legibility + Muted Preview + Scrub) */}
       <div
         onMouseMove={(e) => {
           onMove(e);
@@ -331,7 +331,7 @@ function BewlyCard({
             scrubIdleRef.current = window.setTimeout(() => setScrubbing(false), 700);
           }
         }}
-        className="lg-media-frame relative aspect-[16/9] rounded-[20px] overflow-hidden"
+        className="lg-media-frame relative aspect-[16/9] rounded-[18px] overflow-hidden"
         style={{ background: "var(--skeleton)" }}
       >
         {video.cover && (
@@ -343,6 +343,15 @@ function BewlyCard({
             className="w-full h-full object-cover transition-transform duration-300 ease-out group-hover:scale-[1.03]"
           />
         )}
+
+        {/* Whisper-thin bottom vignette scrim so duration badge stays legible even on pure-white covers */}
+        <div
+          className="pointer-events-none absolute inset-x-0 bottom-0 h-12"
+          style={{
+            background:
+              "linear-gradient(to top, rgba(0, 0, 0, 0.44) 0%, transparent 100%)",
+          }}
+        />
 
         {/* Muted Dynamic Hover Video Preview (yields immediately when scrubbing) */}
         {previewUrl && !scrubbing && (
@@ -380,14 +389,14 @@ function BewlyCard({
                 className="h-full"
                 style={{
                   width: `${spriteStyle.progressPct}%`,
-                  background: "var(--brand)",
+                  background: "#ffffff",
                 }}
               />
             </div>
             {spriteStyle.previewTime > 0 && (
               <span
-                className="absolute bottom-2 left-2 px-1.5 py-0.5 rounded-[6px] text-[10.5px] font-mono font-medium text-white tabular"
-                style={{ background: "rgba(0, 174, 236, 0.88)" }}
+                className="absolute bottom-2 left-2 px-1.5 py-0.5 rounded-[6px] text-[10.5px] font-mono font-semibold text-white tabular backdrop-blur-md"
+                style={{ background: "rgba(12, 14, 19, 0.86)" }}
               >
                 {formatDuration(spriteStyle.previewTime)}
               </span>
@@ -395,19 +404,24 @@ function BewlyCard({
           </div>
         )}
 
-        {/* Optional Ranking Badge */}
+        {/* Editorial Monochrome Ranking Badge */}
         {rank !== undefined && (
           <span
-            className="pointer-events-none absolute top-2 left-2 px-2 py-0.5 rounded-md text-[11px] font-mono font-bold text-white"
+            className="pointer-events-none absolute top-2 left-2 px-2 py-0.5 rounded-[7px] text-[11px] font-mono font-bold tabular backdrop-blur-md"
             style={{
               background:
                 rank === 0
-                  ? "#e59a24"
+                  ? "rgba(15, 17, 23, 0.92)"
                   : rank === 1
-                    ? "#7e8a9c"
+                    ? "rgba(38, 42, 52, 0.86)"
                     : rank === 2
-                      ? "#b86b42"
-                      : "rgba(18, 20, 26, 0.72)",
+                      ? "rgba(58, 63, 76, 0.84)"
+                      : "rgba(18, 20, 26, 0.68)",
+              color: "#ffffff",
+              border:
+                rank === 0
+                  ? "1px solid rgba(255, 255, 255, 0.42)"
+                  : "1px solid rgba(255, 255, 255, 0.16)",
             }}
           >
             #{rank + 1}
@@ -458,8 +472,8 @@ function BewlyCard({
         {/* Minimal Bottom-Right Duration Pill ONLY */}
         {video.duration > 0 && (
           <span
-            className="pointer-events-none absolute bottom-2.5 right-2.5 px-2 py-0.5 rounded-full text-[11px] font-medium text-white tabular backdrop-blur-md"
-            style={{ background: "rgba(16, 18, 22, 0.64)" }}
+            className="pointer-events-none absolute bottom-2 right-2 px-1.5 py-0.5 rounded-[6px] text-[11px] font-mono font-medium text-white tabular backdrop-blur-md"
+            style={{ background: "rgba(12, 14, 19, 0.74)" }}
           >
             {formatDuration(video.duration)}
           </span>
@@ -550,6 +564,9 @@ interface VideoWallProps {
   blockedKeywords?: string;
   minDuration?: number;
   minViews?: number;
+  purifiedHiddenCount?: number;
+  onResetPurify?: () => void;
+  onFreshBatch?: () => void;
   hoverVideoPreview?: boolean;
   onPlayVideo: (video: VideoCard) => void;
   onOpenInTab?: (video: VideoCard) => void;
@@ -582,6 +599,9 @@ export function VideoWall({
   blockedKeywords = "",
   minDuration = 0,
   minViews = 0,
+  purifiedHiddenCount = 0,
+  onResetPurify,
+  onFreshBatch,
   hoverVideoPreview = true,
   onPlayVideo,
   onOpenInTab,
@@ -605,6 +625,7 @@ export function VideoWall({
     y: number;
     video: VideoCard;
   } | null>(null);
+  const [blockKwDraft, setBlockKwDraft] = useState<string | null>(null);
   const sentinelRef = useRef<HTMLDivElement | null>(null);
   const onLoadMoreRef = useRef(onLoadMore);
   onLoadMoreRef.current = onLoadMore;
@@ -837,7 +858,7 @@ export function VideoWall({
                   className="video-tile group w-[220px] shrink-0 cursor-pointer select-none"
                 >
                   <div
-                    className="lg-media-frame relative aspect-[16/9] rounded-[18px] overflow-hidden"
+                    className="lg-media-frame relative aspect-[16/9] rounded-[16px] overflow-hidden"
                     style={{ background: "var(--skeleton)" }}
                   >
                     {h.cover && (
@@ -865,7 +886,7 @@ export function VideoWall({
                         className="h-full"
                         style={{
                           width: `${pct}%`,
-                          background: "var(--brand)",
+                          background: "#ffffff",
                         }}
                       />
                     </div>
@@ -934,7 +955,7 @@ export function VideoWall({
           {Array.from({ length: 15 }).map((_, i) => (
             <div key={i} className="space-y-2.5">
               <div
-                className="aspect-[16/9] rounded-[20px] animate-pulse"
+                className="aspect-[16/9] rounded-[18px] animate-pulse"
                 style={{ background: "var(--skeleton)" }}
               />
               <div className="flex gap-2.5">
@@ -957,12 +978,43 @@ export function VideoWall({
           ))}
         </div>
       ) : visibleVideos.length === 0 ? (
-        <div
-          className="py-24 text-center text-[13.5px]"
-          style={{ color: "var(--fg-muted)" }}
-        >
-          暂无视频内容
-        </div>
+        purifiedHiddenCount > 0 || videos.length > 0 ? (
+          <div className="lg-surface rounded-[26px] py-16 px-6 text-center space-y-3 max-w-md mx-auto my-8">
+            <div className="text-[14.5px] font-semibold">
+              本批 {purifiedHiddenCount + videos.length} 条视频已全部被提纯或屏蔽规则过滤
+            </div>
+            <p className="text-[12px]" style={{ color: "var(--fg-muted)" }}>
+              当前筛选条件较严格，可拉取下一批继续筛选，或一键重置提纯规则。
+            </p>
+            <div className="flex items-center justify-center gap-2 pt-1">
+              {onFreshBatch && (
+                <button
+                  type="button"
+                  onClick={onFreshBatch}
+                  className="lg-accent-btn h-8.5 px-4 rounded-full text-[12px] font-semibold flex items-center gap-1.5 pressable"
+                >
+                  <RotateCw size={12.5} /> 换一批继续筛
+                </button>
+              )}
+              {onResetPurify && (
+                <button
+                  type="button"
+                  onClick={onResetPurify}
+                  className="lg-surface h-8.5 px-4 rounded-full text-[12px] font-medium pressable"
+                >
+                  重置提纯规则
+                </button>
+              )}
+            </div>
+          </div>
+        ) : (
+          <div
+            className="py-24 text-center text-[13.5px]"
+            style={{ color: "var(--fg-muted)" }}
+          >
+            暂无视频内容
+          </div>
+        )
       ) : (
         <div className={gridClass}>
           {visibleVideos.map((v, idx) => (
@@ -1127,12 +1179,7 @@ export function VideoWall({
               onClick={() => {
                 const v = ctxMenu.video;
                 setCtxMenu(null);
-                const suggested = v.title.slice(0, 8).trim();
-                const kw = window.prompt(
-                  "输入要永久屏蔽的标题关键词（支持随时在设置中移除）：",
-                  suggested,
-                );
-                if (kw && kw.trim()) onBlockKeyword(kw.trim());
+                setBlockKwDraft(v.title.slice(0, 10).trim());
               }}
               className="w-full h-8.5 px-2.5 rounded-2xl flex items-center gap-2 text-left pressable hover:bg-[var(--surface-hover)]"
               style={{ color: "var(--accent)" }}
@@ -1155,6 +1202,70 @@ export function VideoWall({
               <span className="truncate">屏蔽此 UP 主</span>
             </button>
           )}
+          </div>,
+          document.body,
+        )}
+
+      {/* Sleek Liquid Glass Keyword Blocker Modal (replaces blocking native window.prompt) */}
+      {blockKwDraft !== null &&
+        onBlockKeyword &&
+        createPortal(
+          <div
+            data-bilikino-modal="true"
+            onClick={() => setBlockKwDraft(null)}
+            className="fixed inset-0 z-[9995] flex items-center justify-center p-4 bg-black/45 backdrop-blur-sm select-none"
+          >
+            <form
+              onClick={(e) => e.stopPropagation()}
+              onSubmit={(e) => {
+                e.preventDefault();
+                const clean = blockKwDraft.trim();
+                if (clean) onBlockKeyword(clean);
+                setBlockKwDraft(null);
+              }}
+              className="lg-popover w-full max-w-[380px] rounded-[24px] p-5 space-y-3.5"
+            >
+              <div className="space-y-1">
+                <div className="text-[14.5px] font-bold flex items-center gap-2">
+                  <FilterX size={15} style={{ color: "var(--accent)" }} />
+                  <span>屏蔽标题关键词</span>
+                </div>
+                <p className="text-[11.5px]" style={{ color: "var(--fg-muted)" }}>
+                  包含该关键词的视频将在推荐、搜索与动态中永久隐藏（可随时在设置中移除）。
+                </p>
+              </div>
+              <input
+                autoFocus
+                value={blockKwDraft}
+                onChange={(e) => setBlockKwDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") setBlockKwDraft(null);
+                }}
+                placeholder="输入要屏蔽的关键词…"
+                className="w-full h-9.5 px-3.5 rounded-full text-[13px] outline-none"
+                style={{
+                  background: "var(--input-bg)",
+                  color: "var(--fg)",
+                  border: "1px solid var(--divider)",
+                }}
+              />
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setBlockKwDraft(null)}
+                  className="lg-surface h-8.5 px-4 rounded-full text-[12px] font-medium pressable"
+                >
+                  取消
+                </button>
+                <button
+                  type="submit"
+                  disabled={!blockKwDraft.trim()}
+                  className="lg-accent-btn h-8.5 px-4 rounded-full text-[12px] font-semibold pressable disabled:opacity-40"
+                >
+                  确认屏蔽
+                </button>
+              </div>
+            </form>
           </div>,
           document.body,
         )}

@@ -38,6 +38,14 @@ pub struct VideoCard {
     pub duration: u64,
     pub pubdate: u64,
     pub badge: String,
+    #[serde(default)]
+    pub likes: u64,
+    #[serde(default)]
+    pub is_charging_arc: bool,
+    #[serde(default)]
+    pub invalid: bool,
+    #[serde(default)]
+    pub snapshot_restored: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -595,7 +603,7 @@ impl BiliClient {
             .map_err(|e| format!("解析响应失败: {}", e))
     }
 
-    async fn post_form(&self, url: &str, params: &[(&str, String)]) -> Result<Value, String> {
+    pub(crate) async fn post_form(&self, url: &str, params: &[(&str, String)]) -> Result<Value, String> {
         let cookie = self.cookie_str().await;
         let mut req = self
             .http
@@ -691,6 +699,20 @@ impl BiliClient {
         if bvid.is_empty() {
             return None;
         }
+        let raw_badge = item["rcmd_reason"]["content"]
+            .as_str()
+            .unwrap_or("")
+            .to_string();
+        let is_charging_arc = item["is_charging_arc"].as_bool() == Some(true)
+            || item["rights"]["arc_pay"].as_i64() == Some(1)
+            || item["business_info"]["is_ad"].as_bool() == Some(true)
+            || raw_badge.contains("充电")
+            || raw_badge.contains("付费");
+        let badge = if raw_badge.is_empty() && is_charging_arc {
+            "充电专属".to_string()
+        } else {
+            raw_badge
+        };
         Some(VideoCard {
             bvid,
             aid: item["id"].as_u64().or_else(|| item["aid"].as_u64()).unwrap_or(0),
@@ -704,10 +726,11 @@ impl BiliClient {
             danmaku: item["stat"]["danmaku"].as_u64().unwrap_or(0),
             duration: item["duration"].as_u64().unwrap_or(0),
             pubdate: item["pubdate"].as_u64().unwrap_or(0),
-            badge: item["rcmd_reason"]["content"]
-                .as_str()
-                .unwrap_or("")
-                .to_string(),
+            badge,
+            likes: item["stat"]["like"].as_u64().unwrap_or(0),
+            is_charging_arc,
+            invalid: false,
+            snapshot_restored: false,
         })
     }
 
@@ -1101,6 +1124,13 @@ impl BiliClient {
                     ),
                     pubdate: author["pub_ts"].as_u64().unwrap_or(0),
                     badge: arc["stat"]["play"].as_str().unwrap_or("").to_string(),
+                    likes: 0,
+                    is_charging_arc: arc["badge"]["text"]
+                        .as_str()
+                        .map(|s| s.contains("充电"))
+                        .unwrap_or(false),
+                    invalid: false,
+                    snapshot_restored: false,
                 });
             }
         } else if major_type == "MAJOR_TYPE_UGC_SEASON" {
@@ -1143,6 +1173,10 @@ impl BiliClient {
                         .as_str()
                         .unwrap_or("番剧更新")
                         .to_string(),
+                    likes: 0,
+                    is_charging_arc: false,
+                    invalid: false,
+                    snapshot_restored: false,
                 });
             }
         } else if major_type == "MAJOR_TYPE_LIVE_RCMD" || dtype == "DYNAMIC_TYPE_LIVE_RCMD" {
@@ -1661,6 +1695,10 @@ impl BiliClient {
                     ),
                     pubdate: author["pub_ts"].as_u64().unwrap_or(0),
                     badge: author["pub_time"].as_str().unwrap_or("动态").to_string(),
+                    likes: 0,
+                    is_charging_arc: false,
+                    invalid: false,
+                    snapshot_restored: false,
                 });
             }
         }
@@ -1705,6 +1743,9 @@ impl BiliClient {
                 if bvid.is_empty() {
                     continue;
                 }
+                let is_charging_arc = item["is_charge_video"].as_i64() == Some(1)
+                    || item["is_pay"].as_i64() == Some(1)
+                    || item["badgepay"].as_bool() == Some(true);
                 cards.push(VideoCard {
                     bvid: bvid.to_string(),
                     aid: item["aid"].as_u64().unwrap_or(0),
@@ -1718,7 +1759,15 @@ impl BiliClient {
                     danmaku: item["video_review"].as_u64().unwrap_or(0),
                     duration: Self::parse_duration_str(item["duration"].as_str().unwrap_or("")),
                     pubdate: item["pubdate"].as_u64().unwrap_or(0),
-                    badge: item["typename"].as_str().unwrap_or("").to_string(),
+                    badge: if is_charging_arc {
+                        "充电专属".to_string()
+                    } else {
+                        item["typename"].as_str().unwrap_or("").to_string()
+                    },
+                    likes: item["like"].as_u64().unwrap_or(0),
+                    is_charging_arc,
+                    invalid: false,
+                    snapshot_restored: false,
                 });
             }
         }
@@ -1866,6 +1915,10 @@ impl BiliClient {
                                     .unwrap_or(0),
                                 pubdate: ep["arc"]["pubdate"].as_u64().unwrap_or(0),
                                 badge: String::new(),
+                                likes: ep["arc"]["stat"]["like"].as_u64().unwrap_or(0),
+                                is_charging_arc: false,
+                                invalid: false,
+                                snapshot_restored: false,
                             });
                         }
                     }
@@ -3131,6 +3184,11 @@ impl BiliClient {
                                             duration: m["duration"].as_u64().unwrap_or(0),
                                             pubdate: m["pubtime"].as_u64().unwrap_or(0),
                                             badge: "默认收藏夹".to_string(),
+                                            likes: 0,
+                                            is_charging_arc: false,
+                                            invalid: m["attr"].as_i64().unwrap_or(0) != 0
+                                                || m["title"].as_str().unwrap_or("") == "已失效视频",
+                                            snapshot_restored: false,
                                         });
                                     }
                                 }
@@ -3169,8 +3227,15 @@ impl BiliClient {
     }
 
     pub async fn report_cloud_history(&self, aid: u64, cid: u64, progress: u64) {
-        let Some(csrf) = self.store.lock().await.csrf() else {
-            return;
+        let csrf = {
+            let store = self.store.lock().await;
+            if store.state.prefs.ghost_mode {
+                return;
+            }
+            match store.csrf() {
+                Some(c) => c,
+                None => return,
+            }
         };
         if aid == 0 || cid == 0 {
             return;
@@ -3418,6 +3483,10 @@ impl BiliClient {
                             duration: Self::parse_duration_str(v["length"].as_str().unwrap_or("")),
                             pubdate: v["created"].as_u64().unwrap_or(0),
                             badge: String::new(),
+                            likes: 0,
+                            is_charging_arc: v["is_charging_arc"].as_bool() == Some(true),
+                            invalid: false,
+                            snapshot_restored: false,
                         });
                     }
                 }
@@ -3459,6 +3528,10 @@ impl BiliClient {
                                 .as_u64()
                                 .unwrap_or(0),
                             badge: String::new(),
+                            likes: 0,
+                            is_charging_arc: false,
+                            invalid: false,
+                            snapshot_restored: false,
                         });
                     }
                     if total == 0 {
@@ -3976,6 +4049,10 @@ impl BiliClient {
                                         duration: a["duration"].as_u64().unwrap_or(0),
                                         pubdate: a["pubdate"].as_u64().unwrap_or(0),
                                         badge: String::new(),
+                                        likes: 0,
+                                        is_charging_arc: false,
+                                        invalid: false,
+                                        snapshot_restored: false,
                                     })
                                 })
                                 .collect()
@@ -4281,29 +4358,129 @@ impl BiliClient {
         }
         let json = self.get_json(&url).await?;
         let has_more = json["data"]["has_more"].as_bool().unwrap_or(false);
+        let folder_title = json["data"]["info"]["title"]
+            .as_str()
+            .unwrap_or("")
+            .to_string();
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
         let mut cards = Vec::new();
+        let mut new_snapshots = Vec::new();
+        let mut invalid_bvids = Vec::new();
+
         if let Some(medias) = json["data"]["medias"].as_array() {
             for m in medias {
                 let bvid = m["bvid"].as_str().unwrap_or("");
                 if bvid.is_empty() {
                     continue;
                 }
-                cards.push(VideoCard {
-                    bvid: bvid.to_string(),
-                    aid: m["id"].as_u64().unwrap_or(0),
-                    cid: 0,
-                    title: m["title"].as_str().unwrap_or("").to_string(),
-                    cover: self.proxy.img_url(m["cover"].as_str().unwrap_or("")),
-                    owner_name: m["upper"]["name"].as_str().unwrap_or("").to_string(),
-                    owner_mid: m["upper"]["mid"].as_u64().unwrap_or(0),
-                    owner_face: self.proxy.img_url(m["upper"]["face"].as_str().unwrap_or("")),
-                    views: m["cnt_info"]["play"].as_u64().unwrap_or(0),
-                    danmaku: m["cnt_info"]["danmaku"].as_u64().unwrap_or(0),
-                    duration: m["duration"].as_u64().unwrap_or(0),
-                    pubdate: m["pubtime"].as_u64().unwrap_or(0),
-                    badge: String::new(),
-                });
+                let aid = m["id"].as_u64().unwrap_or(0);
+                let attr = m["attr"].as_i64().unwrap_or(0);
+                let raw_title = m["title"].as_str().unwrap_or("").to_string();
+                let raw_cover = m["cover"].as_str().unwrap_or("").to_string();
+                let raw_owner = m["upper"]["name"].as_str().unwrap_or("").to_string();
+                let raw_mid = m["upper"]["mid"].as_u64().unwrap_or(0);
+                let raw_intro = m["intro"].as_str().unwrap_or("").to_string();
+                let duration = m["duration"].as_u64().unwrap_or(0);
+                let is_invalid =
+                    attr != 0 || raw_title == "已失效视频" || raw_title.trim().is_empty();
+
+                if !is_invalid {
+                    new_snapshots.push(crate::bili::store::FavSnapshotItem {
+                        bvid: bvid.to_string(),
+                        aid,
+                        title: raw_title.clone(),
+                        cover: raw_cover.clone(),
+                        owner_name: raw_owner.clone(),
+                        owner_mid: raw_mid,
+                        intro: raw_intro,
+                        duration,
+                        folder_id: media_id,
+                        folder_title: folder_title.clone(),
+                        captured_at: ts,
+                        invalid: false,
+                    });
+                    cards.push(VideoCard {
+                        bvid: bvid.to_string(),
+                        aid,
+                        cid: 0,
+                        title: raw_title,
+                        cover: self.proxy.img_url(&raw_cover),
+                        owner_name: raw_owner,
+                        owner_mid: raw_mid,
+                        owner_face: self.proxy.img_url(m["upper"]["face"].as_str().unwrap_or("")),
+                        views: m["cnt_info"]["play"].as_u64().unwrap_or(0),
+                        danmaku: m["cnt_info"]["danmaku"].as_u64().unwrap_or(0),
+                        duration,
+                        pubdate: m["pubtime"].as_u64().unwrap_or(0),
+                        badge: String::new(),
+                        likes: m["cnt_info"]["thumb_up"].as_u64().unwrap_or(0),
+                        is_charging_arc: false,
+                        invalid: false,
+                        snapshot_restored: false,
+                    });
+                } else {
+                    invalid_bvids.push(bvid.to_string());
+                    cards.push(VideoCard {
+                        bvid: bvid.to_string(),
+                        aid,
+                        cid: 0,
+                        title: if raw_title.is_empty() {
+                            "已失效视频".to_string()
+                        } else {
+                            raw_title
+                        },
+                        cover: self.proxy.img_url(&raw_cover),
+                        owner_name: raw_owner,
+                        owner_mid: raw_mid,
+                        owner_face: self.proxy.img_url(m["upper"]["face"].as_str().unwrap_or("")),
+                        views: m["cnt_info"]["play"].as_u64().unwrap_or(0),
+                        danmaku: m["cnt_info"]["danmaku"].as_u64().unwrap_or(0),
+                        duration,
+                        pubdate: m["pubtime"].as_u64().unwrap_or(0),
+                        badge: "已失效".to_string(),
+                        likes: 0,
+                        is_charging_arc: false,
+                        invalid: true,
+                        snapshot_restored: false,
+                    });
+                }
             }
+        }
+
+        // Persist fresh valid snapshots & restore any invalidated entries from local vault!
+        if !new_snapshots.is_empty() || !invalid_bvids.is_empty() {
+            let mut store = self.store.lock().await;
+            if !new_snapshots.is_empty() {
+                store.upsert_fav_snapshots(new_snapshots);
+            }
+            for card in &mut cards {
+                if card.invalid {
+                    if let Some(snap) = store.state.fav_snapshots.get_mut(&card.bvid) {
+                        snap.invalid = true;
+                        if !snap.title.is_empty() && snap.title != "已失效视频" {
+                            card.title = snap.title.clone();
+                            if !snap.cover.is_empty() {
+                                card.cover = self.proxy.img_url(&snap.cover);
+                            }
+                            if !snap.owner_name.is_empty() {
+                                card.owner_name = snap.owner_name.clone();
+                            }
+                            if snap.owner_mid > 0 {
+                                card.owner_mid = snap.owner_mid;
+                            }
+                            if snap.duration > 0 {
+                                card.duration = snap.duration;
+                            }
+                            card.badge = "快照已还原".to_string();
+                            card.snapshot_restored = true;
+                        }
+                    }
+                }
+            }
+            store.save();
         }
         Ok((cards, has_more))
     }

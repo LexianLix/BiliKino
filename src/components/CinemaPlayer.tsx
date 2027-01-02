@@ -145,6 +145,7 @@ interface CinemaPlayerProps {
   initialTime?: number;
   prefs: UserPreferences;
   onUpdatePrefs: (patch: Partial<UserPreferences>) => void;
+  onBack?: () => void;
   onClose: () => void;
   onSwitchVideo: (video: VideoCard) => void;
   onOpenUpSpace: (mid: number, fallbackName?: string) => void;
@@ -158,6 +159,7 @@ interface CinemaPlayerProps {
   }) => void;
   onNextMealVideo?: () => void;
   onEnqueueBatchCache?: (items: BatchCacheCandidate[], qn: number) => void;
+  onProgressTick?: (bvid: string, timeSec: number) => void;
   onRequireLogin: () => void;
 }
 
@@ -176,6 +178,26 @@ function parseTimestampToSec(ts: string): number | null {
     return h * 3600 + m * 60 + s;
   }
   return null;
+}
+
+const SPONSOR_CATEGORY_META: Record<string, { label: string; color: string }> = {
+  sponsor: { label: "恰饭广告", color: "#f59e0b" },
+  selfpromo: { label: "自我推广", color: "#eab308" },
+  intro: { label: "片头过场", color: "#06b6d4" },
+  outro: { label: "片尾鸣谢", color: "#3b82f6" },
+  interaction: { label: "一键三连提醒", color: "#ec4899" },
+  poi_highlight: { label: "高能空降点", color: "#10b981" },
+  exclusive_access: { label: "独家植入", color: "#a855f7" },
+  filler: { label: "水时长片段", color: "#8b5cf6" },
+};
+
+function getSponsorMeta(category: string): { label: string; color: string } {
+  return (
+    SPONSOR_CATEGORY_META[category] ?? {
+      label: "赞助/跳过段",
+      color: "#f59e0b",
+    }
+  );
 }
 
 function renderCommentWithEmotes(
@@ -251,6 +273,7 @@ export function CinemaPlayer({
   initialTime,
   prefs,
   onUpdatePrefs,
+  onBack,
   onClose,
   onSwitchVideo,
   onOpenUpSpace,
@@ -258,8 +281,13 @@ export function CinemaPlayer({
   onEnterAudioCompanion,
   onNextMealVideo,
   onEnqueueBatchCache,
+  onProgressTick,
   onRequireLogin,
 }: CinemaPlayerProps) {
+  const ghostModeRef = useRef(Boolean(prefs.ghost_mode));
+  ghostModeRef.current = Boolean(prefs.ghost_mode);
+  const onProgressTickRef = useRef(onProgressTick);
+  onProgressTickRef.current = onProgressTick;
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const offlineAudioRef = useRef<HTMLAudioElement | null>(null);
   const ambientCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -308,6 +336,29 @@ export function CinemaPlayer({
   } | null>(null);
   const [videoshot, setVideoshot] = useState<VideoshotData | null>(null);
   const [sponsors, setSponsors] = useState<SponsorSegment[]>([]);
+  const [sponsorUndoBanner, setSponsorUndoBanner] = useState<{
+    label: string;
+    color: string;
+    savedSec: number;
+    originTime: number;
+  } | null>(null);
+  const sponsorUndoTimerRef = useRef<number | null>(null);
+  const [episodeSearch, setEpisodeSearch] = useState("");
+
+  useEffect(() => {
+    setEpisodeSearch("");
+    setSponsorUndoBanner(null);
+    if (sponsorUndoTimerRef.current) {
+      window.clearTimeout(sponsorUndoTimerRef.current);
+      sponsorUndoTimerRef.current = null;
+    }
+    return () => {
+      if (sponsorUndoTimerRef.current) {
+        window.clearTimeout(sponsorUndoTimerRef.current);
+        sponsorUndoTimerRef.current = null;
+      }
+    };
+  }, [video.bvid]);
   const [subtitles, setSubtitles] = useState<SubtitleCue[]>([]);
   const [subtitleTracks, setSubtitleTracks] = useState<SubtitleTrack[]>([]);
   const [activeSubtitleTrackId, setActiveSubtitleTrackId] = useState<string>("");
@@ -827,6 +878,7 @@ export function CinemaPlayer({
 
   // Listen for live Offline Cache progress events for current video
   useEffect(() => {
+    let disposed = false;
     let unlisten: (() => void) | null = null;
     listen<OfflineCacheProgressEvent>("offline-cache-progress", (e) => {
       if (e.payload.bvid !== video.bvid) return;
@@ -837,10 +889,12 @@ export function CinemaPlayer({
       }
     })
       .then((fn) => {
-        unlisten = fn;
+        if (disposed) fn();
+        else unlisten = fn;
       })
       .catch(() => {});
     return () => {
+      disposed = true;
       unlisten?.();
     };
   }, [video.bvid]);
@@ -1309,11 +1363,15 @@ export function CinemaPlayer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [playInfo?.mpd_url, playInfo?.mp4_url]);
 
-  // History persistence
+  // History persistence (strictly disabled in Ghost Mode via live ref; also reports live tab timestamp!)
   useEffect(() => {
     const save = () => {
       if (!activeBvid) return;
       const pos = videoRef.current?.currentTime || 0;
+      if (pos > 0.5) {
+        onProgressTickRef.current?.(activeBvid, pos);
+      }
+      if (ghostModeRef.current) return;
       api
         .recordHistory({
           aid: activeAid,
@@ -1604,13 +1662,29 @@ export function CinemaPlayer({
     }
   }, [isPip, isFullscreen, flashOsd]);
 
-  // Play next episode (Playlist Queue / Bangumi / Multi-P / UGC Season / Related Video)
+  // Play next episode (Respects custom season_play_mode: order / reverse / loop_one / stop_after!)
   const getNextEpisodeCandidate = useCallback((): {
     title: string;
     run: () => void;
   } | null => {
+    const mode = prefs.season_play_mode || "order";
+    if (mode === "loop_one") {
+      return {
+        title: "单集循环重播",
+        run: () => {
+          const el = videoRef.current;
+          if (el) {
+            el.currentTime = 0;
+            el.play().catch(() => {});
+          }
+          setCurrentTime(0);
+        },
+      };
+    }
+    const step = mode === "reverse" ? -1 : 1;
+
     if (playlist && playlist.items.length > 1 && onSelectPlaylistIndex) {
-      let nextIdx = playlist.currentIndex + 1;
+      let nextIdx = playlist.currentIndex + step;
       if (shufflePlaylist) {
         const candidates = playlist.items
           .map((_, i) => i)
@@ -1618,7 +1692,7 @@ export function CinemaPlayer({
         nextIdx =
           candidates[Math.floor(Math.random() * candidates.length)] ?? 0;
       }
-      if (nextIdx < playlist.items.length) {
+      if (nextIdx >= 0 && nextIdx < playlist.items.length) {
         const target = playlist.items[nextIdx];
         return {
           title: target.title,
@@ -1628,47 +1702,57 @@ export function CinemaPlayer({
           },
         };
       }
+      if (mode === "stop_after") return null;
     }
-    if (bangumiSeason && activeEpIdx + 1 < bangumiSeason.episodes.length) {
-      const nextEp = bangumiSeason.episodes[activeEpIdx + 1];
-      return {
-        title: `第${nextEp.title}话 ${nextEp.long_title}`,
-        run: () => {
-          setActiveEpIdx(activeEpIdx + 1);
-          setCurrentTime(0);
-          toast.info(`连播下一集：${nextEp.title}`);
-        },
-      };
+    if (bangumiSeason) {
+      const nextIdx = activeEpIdx + step;
+      if (nextIdx >= 0 && nextIdx < bangumiSeason.episodes.length) {
+        const nextEp = bangumiSeason.episodes[nextIdx];
+        return {
+          title: `第${nextEp.title}话 ${nextEp.long_title}`,
+          run: () => {
+            setActiveEpIdx(nextIdx);
+            setCurrentTime(0);
+            toast.info(`连播番剧：${nextEp.title}`);
+          },
+        };
+      }
+      if (mode === "stop_after") return null;
     }
     if (detail && detail.pages.length > 1) {
       const idx = detail.pages.findIndex((p) => p.cid === activeCid);
-      if (idx >= 0 && idx + 1 < detail.pages.length) {
-        const next = detail.pages[idx + 1];
+      const nextIdx = idx + step;
+      if (idx >= 0 && nextIdx >= 0 && nextIdx < detail.pages.length) {
+        const next = detail.pages[nextIdx];
         return {
           title: `P${next.page} ${next.title}`,
           run: () => {
             pendingSeekRef.current = 0;
             setCurrentTime(0);
             setActiveCid(next.cid);
-            toast.info(`连播下一 P：P${next.page} ${next.title}`);
+            toast.info(`连播分 P：P${next.page} ${next.title}`);
           },
         };
       }
+      if (mode === "stop_after") return null;
     }
     if (detail?.ugc_season) {
       const eps = detail.ugc_season.episodes;
       const idx = eps.findIndex((e) => e.bvid === video.bvid);
-      if (idx >= 0 && idx + 1 < eps.length) {
-        const nextEp = eps[idx + 1];
+      const nextIdx = idx + step;
+      if (idx >= 0 && nextIdx >= 0 && nextIdx < eps.length) {
+        const nextEp = eps[nextIdx];
         return {
           title: nextEp.title,
           run: () => {
             onSwitchVideo(nextEp);
-            toast.info(`连播合集下一集：${nextEp.title}`);
+            toast.info(`连播合集：${nextEp.title}`);
           },
         };
       }
+      if (mode === "stop_after") return null;
     }
+    if (mode === "stop_after") return null;
     if (detail && detail.related.length > 0) {
       const nextRel = detail.related[0];
       return {
@@ -1681,6 +1765,7 @@ export function CinemaPlayer({
     }
     return null;
   }, [
+    prefs.season_play_mode,
     playlist,
     onSelectPlaylistIndex,
     shufflePlaylist,
@@ -1827,7 +1912,14 @@ export function CinemaPlayer({
     const onKeyDown = (e: KeyboardEvent) => {
       if (minimized) return;
       const tag = (e.target as HTMLElement)?.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA") return;
+      if (
+        tag === "INPUT" ||
+        tag === "TEXTAREA" ||
+        tag === "SELECT" ||
+        document.querySelector('[data-bilikino-modal="true"]')
+      ) {
+        return;
+      }
 
       if (e.code === "Space") {
         e.preventDefault();
@@ -1930,11 +2022,13 @@ export function CinemaPlayer({
         else if (isFullscreen) toggleFullscreen();
         else if (theaterFull) setTheaterFull(false);
         else if (popover) setPopover(null);
+        else if (onBack) onBack();
         else onClose();
       }
     };
 
     const onKeyUp = (e: KeyboardEvent) => {
+      if (document.querySelector('[data-bilikino-modal="true"]')) return;
       if (e.key === "ArrowRight") {
         if (rightHoldTimerRef.current) {
           window.clearTimeout(rightHoldTimerRef.current);
@@ -1985,8 +2079,11 @@ export function CinemaPlayer({
     flashOsd,
     isFullscreen,
     theaterFull,
+    lightsOff,
+    actionMenu,
     popover,
     favOpen,
+    onBack,
     onClose,
   ]);
 
@@ -2043,22 +2140,29 @@ export function CinemaPlayer({
     if (prefs.sponsor_block && sponsors.length > 0) {
       sponsors.forEach((seg, idx) => {
         if (
+          seg.category !== "poi_highlight" &&
           t >= seg.start &&
           t < seg.end - 1.2 &&
           !skippedRef.current.has(idx)
         ) {
           skippedRef.current.add(idx);
           const origin = t;
+          const savedSec = Math.max(1, Math.round(seg.end - seg.start));
+          const meta = getSponsorMeta(seg.category);
           el.currentTime = seg.end;
-          toast("SponsorBlock 已跳过恰饭片段", {
-            description: `已跳过 ${Math.round(seg.end - seg.start)} 秒`,
-            action: {
-              label: "撤回",
-              onClick: () => {
-                if (videoRef.current) videoRef.current.currentTime = origin;
-              },
-            },
+          api.recordSponsorSaved(savedSec).catch(() => {});
+          setSponsorUndoBanner({
+            label: meta.label,
+            color: meta.color,
+            savedSec,
+            originTime: origin,
           });
+          if (sponsorUndoTimerRef.current) {
+            window.clearTimeout(sponsorUndoTimerRef.current);
+          }
+          sponsorUndoTimerRef.current = window.setTimeout(() => {
+            setSponsorUndoBanner(null);
+          }, 6000);
         }
       });
     }
@@ -2306,9 +2410,36 @@ export function CinemaPlayer({
     if (!activeAid || !commentInput.trim() || sendingComment) return;
     setSendingComment(true);
     try {
-      await api.postComment(activeAid, commentInput.trim());
-      toast.success("评论已发布");
+      const posted = await api.postCommentWithRpid(activeAid, commentInput.trim());
+      if (posted.rpid > 0) {
+        const aidForCheck = activeAid;
+        const rpidForCheck = posted.rpid;
+        toast.success("评论已发布", {
+          description: "可点击右侧按钮验证是否被阿瓦隆系统隐性吞评",
+          action: {
+            label: "防吞评自检",
+            onClick: () => {
+              const tid = toast.loading("正在用无 Cookie 游客视角检测可见性…");
+              api
+                .checkCommentVisibility(aidForCheck, rpidForCheck)
+                .then((res) => {
+                  if (res.status === "visible") {
+                    toast.success("检测通过：全网正常可见！", { id: tid });
+                  } else if (res.status === "shadow_hidden") {
+                    toast.warning(res.detail, { id: tid });
+                  } else {
+                    toast.info(res.detail, { id: tid });
+                  }
+                })
+                .catch((err) => toast.error(String(err), { id: tid }));
+            },
+          },
+        });
+      } else {
+        toast.success("评论已发布");
+      }
       setCommentInput("");
+      setCommentMode(2);
       loadComments(activeAid, 1, 2, false);
     } catch (err) {
       const msg = String(err);
@@ -3500,6 +3631,25 @@ export function CinemaPlayer({
               <span className="lg-cinema px-2.5 py-0.5 rounded-full text-[11px] font-mono tabular">
                 {formatDuration(hoverScrub.time)}
               </span>
+              {(() => {
+                const hit = sponsors.find(
+                  (s) => hoverScrub.time >= s.start && hoverScrub.time <= s.end,
+                );
+                if (!hit) return null;
+                const m = getSponsorMeta(hit.category);
+                return (
+                  <span
+                    className="lg-cinema px-2.5 py-0.5 rounded-full text-[10.5px] font-semibold flex items-center gap-1"
+                    style={{ color: m.color }}
+                  >
+                    <span
+                      className="w-1.5 h-1.5 rounded-full inline-block"
+                      style={{ background: m.color }}
+                    />
+                    {m.label}
+                  </span>
+                );
+              })()}
               {hoverHotQuote && (
                 <span className="lg-cinema px-2.5 py-0.5 rounded-full text-[10.5px] max-w-[160px] truncate text-[#7cdbff]">
                   {hoverHotQuote}
@@ -3515,16 +3665,22 @@ export function CinemaPlayer({
           }`}
         >
           {duration > 0 &&
-            sponsors.map((seg, i) => (
-              <div
-                key={i}
-                className="absolute top-0 bottom-0 rounded-full bg-amber-400/90"
-                style={{
-                  left: `${(seg.start / duration) * 100}%`,
-                  width: `${Math.max(1, ((seg.end - seg.start) / duration) * 100)}%`,
-                }}
-              />
-            ))}
+            sponsors.map((seg, i) => {
+              const meta = getSponsorMeta(seg.category);
+              return (
+                <div
+                  key={i}
+                  title={`${meta.label} (${formatDuration(seg.start)}–${formatDuration(seg.end)})`}
+                  className="absolute top-0 bottom-0 rounded-full"
+                  style={{
+                    left: `${(seg.start / duration) * 100}%`,
+                    width: `${Math.max(1, ((seg.end - seg.start) / duration) * 100)}%`,
+                    background: meta.color,
+                    opacity: 0.92,
+                  }}
+                />
+              );
+            })}
           {duration > 0 && abLoop.a !== null && (
             <div
               className="absolute -top-0.5 -bottom-0.5 rounded-full bg-emerald-400/80"
@@ -3539,7 +3695,7 @@ export function CinemaPlayer({
           )}
           <div
             className="h-full rounded-full relative"
-            style={{ width: `${progressPct}%`, background: "var(--brand)" }}
+            style={{ width: `${progressPct}%`, background: "#ffffff" }}
           >
             <span
               className={`absolute right-0 top-1/2 -translate-y-1/2 translate-x-1/2 rounded-full bg-white shadow ${
@@ -3742,6 +3898,43 @@ export function CinemaPlayer({
             CDN 节点: {playInfo?.cdn_host || "默认直连"} {prefs.block_pcdn ? "(防PCDN)" : ""}
           </div>
           <div>弹幕池: {danmaku.length} 条 · 字幕: {subtitles.length} 条</div>
+        </div>
+      )}
+
+      {/* Independent Floating SponsorBlock Undo Capsule (Always visible even when HUD is auto-hidden!) */}
+      {sponsorUndoBanner && !minimized && (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className="lg-cinema absolute left-4 z-40 h-9.5 pl-3.5 pr-1.5 rounded-full flex items-center gap-2 text-[12px] text-white shadow-2xl transition-[bottom] duration-200"
+          style={{
+            bottom:
+              hudVisible || !playing || popover || draggingScrub
+                ? isImmersive
+                  ? "118px"
+                  : "102px"
+                : "22px",
+          }}
+        >
+          <span
+            className="w-2 h-2 rounded-full shrink-0"
+            style={{ background: sponsorUndoBanner.color }}
+          />
+          <span>
+            空降跳过 <strong>{sponsorUndoBanner.label}</strong>（省{" "}
+            {sponsorUndoBanner.savedSec}s）
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              if (videoRef.current) {
+                videoRef.current.currentTime = sponsorUndoBanner.originTime;
+              }
+              setSponsorUndoBanner(null);
+            }}
+            className="h-6.5 px-2.5 rounded-full text-[11px] font-semibold pressable bg-white/18 hover:bg-white/28"
+          >
+            撤回
+          </button>
         </div>
       )}
 
@@ -4332,7 +4525,7 @@ export function CinemaPlayer({
                 <button
                   onClick={onToggleMinimize}
                   title="回到影院播放页"
-                  className="w-6.5 h-6.5 rounded-full bg-black/55 hover:bg-[var(--brand)] flex items-center justify-center pressable"
+                  className="w-6.5 h-6.5 rounded-full bg-black/55 hover:bg-white/25 flex items-center justify-center pressable"
                 >
                   <Maximize2 size={12.5} />
                 </button>
@@ -4466,11 +4659,11 @@ export function CinemaPlayer({
                     className={`h-7 px-2.5 rounded-full text-[11.5px] font-bold pressable ${
                       prefs.danmaku_enabled ? "lg-accent-btn" : "lg-surface"
                     }`}
-                    style={{
-                      color: prefs.danmaku_enabled
-                        ? "var(--brand-ink)"
-                        : "var(--fg-secondary)",
-                    }}
+                    style={
+                      prefs.danmaku_enabled
+                        ? { color: "var(--surface-active-fg)" }
+                        : { color: "var(--fg-secondary)" }
+                    }
                   >
                     弹
                   </button>
@@ -4781,7 +4974,7 @@ export function CinemaPlayer({
                             : "var(--surface)",
                         color:
                           actionMenu === "playback" || lightsOff || activeSkipRule
-                            ? "var(--brand-ink)"
+                            ? "var(--surface-active-fg)"
                             : "var(--fg-secondary)",
                       }}
                     >
@@ -4924,7 +5117,7 @@ export function CinemaPlayer({
                             : "var(--surface)",
                         color:
                           actionMenu === "tools" || clipStudioOpen
-                            ? "var(--brand-ink)"
+                            ? "var(--surface-active-fg)"
                             : "var(--fg-secondary)",
                       }}
                     >
@@ -5254,7 +5447,6 @@ export function CinemaPlayer({
                     <button
                       key={tag}
                       onClick={() => {
-                        onClose();
                         onSearchTag(tag);
                       }}
                       className="px-2.5 py-1 rounded-full text-[11.5px] pressable hover:text-[var(--brand)]"
@@ -5303,8 +5495,10 @@ export function CinemaPlayer({
 
             {/* COMPLETE INTERACTIVE COMMENT SECTION (React.memo Isolated — Zero 1Hz Re-Render!) */}
             <PlayerCommentsSection
+              oid={activeAid}
               minimized={minimized}
               selfMid={selfMid}
+              commentBlockedWords={prefs.comment_blocked_words || ""}
               comments={comments}
               commentsHasMore={commentsHasMore}
               loadingComments={loadingComments}
@@ -5330,7 +5524,6 @@ export function CinemaPlayer({
               onExpandSubReplies={handleExpandSubReplies}
               onJumpTime={jumpToCommentTime}
               onOpenUpSpace={(mid, name) => {
-                onClose();
                 onOpenUpSpace(mid, name);
               }}
               onOpenLightbox={(images, index) => setLightbox({ images, index })}
@@ -5344,7 +5537,6 @@ export function CinemaPlayer({
               <div className="lg-surface p-3.5 rounded-[22px] flex items-center justify-between gap-2.5">
                 <button
                   onClick={() => {
-                    onClose();
                     onOpenUpSpace(detail.owner_mid, detail.owner_name);
                   }}
                   className="flex items-center gap-2.5 min-w-0 text-left group"
@@ -5407,7 +5599,7 @@ export function CinemaPlayer({
                       followed ? "lg-surface" : "lg-accent-btn"
                     }`}
                     style={{
-                      color: followed ? "var(--fg)" : "var(--brand-ink)",
+                      color: followed ? "var(--fg)" : "var(--surface-active-fg)",
                     }}
                   >
                     {followed ? <Check size={12} /> : <UserPlus size={12} />}
@@ -5490,7 +5682,7 @@ export function CinemaPlayer({
                         className="relative z-10 h-8 rounded-full font-medium truncate px-1.5 pressable"
                         style={{
                           color: active
-                            ? "var(--surface-active-fg)"
+                            ? "var(--lens-fg)"
                             : "var(--fg-secondary)",
                           fontWeight: active ? 600 : 500,
                         }}
@@ -5701,85 +5893,183 @@ export function CinemaPlayer({
                     </div>
                   )}
 
-                  {/* 2. UGC Season 合集 */}
+                  {/* 2. UGC Season 合集 + Search + Custom Play Strategy */}
                   {detail?.ugc_season && (
-                    <div className="space-y-1.5">
-                      <div
-                        className="text-[12px] font-semibold px-1"
-                        style={{ color: "var(--fg-secondary)" }}
-                      >
-                        合集 · {detail.ugc_season.title}
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-2 px-1">
+                        <div
+                          className="text-[12px] font-semibold truncate"
+                          style={{ color: "var(--fg-secondary)" }}
+                        >
+                          合集 · {detail.ugc_season.title}
+                        </div>
                       </div>
-                      {detail.ugc_season.episodes.map((ep, idx) => {
-                        const active = ep.bvid === video.bvid;
-                        return (
-                          <button
-                            key={ep.bvid}
-                            onClick={() => onSwitchVideo(ep)}
-                            className="w-full p-2.5 rounded-xl flex items-center justify-between gap-2 text-left text-[12.5px] pressable"
-                            style={{
-                              background: active
-                                ? "var(--brand-soft)"
-                                : "var(--surface)",
-                              color: active ? "var(--brand)" : "var(--fg)",
-                              fontWeight: active ? 600 : 400,
-                            }}
-                          >
-                            <span className="truncate">
-                              {idx + 1}. {ep.title}
-                            </span>
-                            <span
-                              className="font-mono text-[11px] tabular shrink-0"
-                              style={{ color: "var(--fg-muted)" }}
+                      <div className="flex items-center gap-1 flex-wrap text-[11px]">
+                        {(
+                          [
+                            ["order", "顺序连播"],
+                            ["reverse", "倒序"],
+                            ["loop_one", "单集循环"],
+                            ["stop_after", "播完合集停"],
+                          ] as const
+                        ).map(([m, label]) => {
+                          const active = (prefs.season_play_mode || "order") === m;
+                          return (
+                            <button
+                              key={m}
+                              type="button"
+                              onClick={() => onUpdatePrefs({ season_play_mode: m })}
+                              className={`h-6.5 px-2.5 rounded-full pressable ${
+                                active ? "lg-accent-btn font-semibold" : "lg-surface"
+                              }`}
+                              style={{
+                                color: active
+                                  ? "var(--surface-active-fg)"
+                                  : "var(--fg-muted)",
+                              }}
                             >
-                              {formatDuration(ep.duration)}
-                            </span>
-                          </button>
-                        );
-                      })}
+                              {label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      {detail.ugc_season.episodes.length >= 6 && (
+                        <input
+                          value={episodeSearch}
+                          onChange={(e) => setEpisodeSearch(e.target.value)}
+                          placeholder={`在 ${detail.ugc_season.episodes.length} 集内搜索标题…`}
+                          className="w-full h-8 px-3 rounded-full text-[12px] outline-none"
+                          style={{ background: "var(--input-bg)", color: "var(--fg)" }}
+                        />
+                      )}
+                      {detail.ugc_season.episodes
+                        .map((ep, idx) => ({ ep, idx }))
+                        .filter(({ ep }) =>
+                          !episodeSearch.trim()
+                            ? true
+                            : ep.title
+                                .toLowerCase()
+                                .includes(episodeSearch.trim().toLowerCase()),
+                        )
+                        .map(({ ep, idx }) => {
+                          const active = ep.bvid === video.bvid;
+                          return (
+                            <button
+                              key={ep.bvid}
+                              onClick={() => onSwitchVideo(ep)}
+                              className="w-full p-2.5 rounded-xl flex items-center justify-between gap-2 text-left text-[12.5px] pressable"
+                              style={{
+                                background: active
+                                  ? "var(--brand-soft)"
+                                  : "var(--surface)",
+                                color: active ? "var(--brand)" : "var(--fg)",
+                                fontWeight: active ? 600 : 400,
+                              }}
+                            >
+                              <span className="truncate">
+                                {idx + 1}. {ep.title}
+                              </span>
+                              <span
+                                className="font-mono text-[11px] tabular shrink-0"
+                                style={{ color: "var(--fg-muted)" }}
+                              >
+                                {formatDuration(ep.duration)}
+                              </span>
+                            </button>
+                          );
+                        })}
                     </div>
                   )}
 
-                  {/* 3. Multi-P Pages */}
+                  {/* 3. Multi-P Pages + Instant Search + Custom Play Strategy */}
                   {detail && detail.pages.length > 1 && (
-                    <div className="space-y-1.5">
+                    <div className="space-y-2">
                       <div
                         className="text-[12px] font-semibold px-1"
                         style={{ color: "var(--fg-secondary)" }}
                       >
                         视频分 P ({detail.pages.length})
                       </div>
-                      {detail.pages.map((p) => {
-                        const active = p.cid === activeCid;
-                        return (
-                          <button
-                            key={p.cid}
-                            onClick={() => {
-                              pendingSeekRef.current = 0;
-                              setActiveCid(p.cid);
-                              setCurrentTime(0);
-                            }}
-                            className="w-full p-2.5 rounded-xl flex items-center justify-between gap-2 text-left text-[12.5px] pressable"
-                            style={{
-                              background: active
-                                ? "var(--brand-soft)"
-                                : "var(--surface)",
-                              color: active ? "var(--brand)" : "var(--fg)",
-                              fontWeight: active ? 600 : 400,
-                            }}
-                          >
-                            <span className="truncate">
-                              P{p.page} · {p.title}
-                            </span>
-                            <span
-                              className="font-mono text-[11px] tabular shrink-0"
-                              style={{ color: "var(--fg-muted)" }}
+                      {!detail.ugc_season && (
+                        <div className="flex items-center gap-1 flex-wrap text-[11px]">
+                          {(
+                            [
+                              ["order", "顺序连播"],
+                              ["reverse", "倒序"],
+                              ["loop_one", "单 P 循环"],
+                              ["stop_after", "播完分 P 停"],
+                            ] as const
+                          ).map(([m, label]) => {
+                            const active = (prefs.season_play_mode || "order") === m;
+                            return (
+                              <button
+                                key={m}
+                                type="button"
+                                onClick={() => onUpdatePrefs({ season_play_mode: m })}
+                                className={`h-6.5 px-2.5 rounded-full pressable ${
+                                  active ? "lg-accent-btn font-semibold" : "lg-surface"
+                                }`}
+                                style={{
+                                  color: active
+                                    ? "var(--surface-active-fg)"
+                                    : "var(--fg-muted)",
+                                }}
+                              >
+                                {label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                      {detail.pages.length >= 6 && (
+                        <input
+                          value={episodeSearch}
+                          onChange={(e) => setEpisodeSearch(e.target.value)}
+                          placeholder={`在 ${detail.pages.length} 个分 P 中搜索章节/课时…`}
+                          className="w-full h-8 px-3 rounded-full text-[12px] outline-none"
+                          style={{ background: "var(--input-bg)", color: "var(--fg)" }}
+                        />
+                      )}
+                      {detail.pages
+                        .filter((p) =>
+                          !episodeSearch.trim()
+                            ? true
+                            : p.title
+                                .toLowerCase()
+                                .includes(episodeSearch.trim().toLowerCase()) ||
+                              `p${p.page}`.includes(episodeSearch.trim().toLowerCase()),
+                        )
+                        .map((p) => {
+                          const active = p.cid === activeCid;
+                          return (
+                            <button
+                              key={p.cid}
+                              onClick={() => {
+                                pendingSeekRef.current = 0;
+                                setActiveCid(p.cid);
+                                setCurrentTime(0);
+                              }}
+                              className="w-full p-2.5 rounded-xl flex items-center justify-between gap-2 text-left text-[12.5px] pressable"
+                              style={{
+                                background: active
+                                  ? "var(--brand-soft)"
+                                  : "var(--surface)",
+                                color: active ? "var(--brand)" : "var(--fg)",
+                                fontWeight: active ? 600 : 400,
+                              }}
                             >
-                              {formatDuration(p.duration)}
-                            </span>
-                          </button>
-                        );
-                      })}
+                              <span className="truncate">
+                                P{p.page} · {p.title}
+                              </span>
+                              <span
+                                className="font-mono text-[11px] tabular shrink-0"
+                                style={{ color: "var(--fg-muted)" }}
+                              >
+                                {formatDuration(p.duration)}
+                              </span>
+                            </button>
+                          );
+                        })}
                     </div>
                   )}
 
@@ -5870,6 +6160,7 @@ export function CinemaPlayer({
                     desc={bangumiSeason?.evaluate || detail?.desc || ""}
                     subtitles={subtitles}
                     biliSummary={biliAiSummary}
+                    topComments={comments.slice(0, 15)}
                     hasCustomAiConfig={Boolean(
                       prefs.ai_api_key.trim() || prefs.ai_api_base.trim(),
                     )}
@@ -5895,8 +6186,7 @@ export function CinemaPlayer({
                       <button
                         onClick={handleGenerateChapters}
                         disabled={aiLoading}
-                        className="flex-1 h-8 rounded-full text-[11.5px] font-semibold text-white pressable disabled:opacity-50"
-                        style={{ background: "var(--brand)" }}
+                        className="lg-accent-btn flex-1 h-8 rounded-full text-[11.5px] font-semibold pressable disabled:opacity-50"
                       >
                         {aiLoading ? "生成中…" : "生成时间戳章节"}
                       </button>

@@ -247,7 +247,7 @@ export function LiveView({
     <div className="space-y-6 pb-16">
       {/* Live Partition Filter Bar (Liquid Glass Lens) + Sort Toggle */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <HorizontalRail innerClassName="flex items-center gap-1">
+        <HorizontalRail innerClassName="flex items-center gap-1 py-0.5">
           <div className="lg-capsule p-1 rounded-full inline-flex items-center gap-0.5 shrink-0">
             {LIVE_AREAS.map((a) => {
               const active = areaId === a.id;
@@ -257,9 +257,7 @@ export function LiveView({
                   onClick={() => setAreaId(a.id)}
                   className="relative z-10 h-8 px-3.5 rounded-full text-[12.5px] shrink-0 pressable"
                   style={{
-                    color: active
-                      ? "var(--surface-active-fg)"
-                      : "var(--fg-secondary)",
+                    color: active ? "var(--lens-fg)" : "var(--fg-secondary)",
                     fontWeight: active ? 600 : 500,
                   }}
                 >
@@ -288,7 +286,7 @@ export function LiveView({
                 ];
                 onOpenMultiScreen(all.slice(0, 2), all);
               }}
-              className="lg-capsule h-9.5 px-3.5 rounded-full inline-flex items-center gap-1.5 text-[12px] font-medium pressable"
+              className="lg-capsule h-9 px-3.5 rounded-full inline-flex items-center gap-1.5 text-[12px] font-medium pressable"
               style={{ color: "var(--fg)" }}
             >
               <LayoutGrid size={13.5} className="relative z-10" />
@@ -309,9 +307,7 @@ export function LiveView({
                 onClick={() => setSortType(id)}
                 className="relative z-10 h-7.5 px-3 rounded-full pressable"
                 style={{
-                  color: active
-                    ? "var(--surface-active-fg)"
-                    : "var(--fg-secondary)",
+                  color: active ? "var(--lens-fg)" : "var(--fg-secondary)",
                   fontWeight: active ? 600 : 500,
                 }}
               >
@@ -679,7 +675,8 @@ export function LiveTheaterOverlay({
       setRecDuration(ev.payload.duration_sec);
       setRecBytes(ev.payload.size_bytes);
     }).then((fn) => {
-      unlisten = fn;
+      if (!alive) fn();
+      else unlisten = fn;
     });
 
     return () => {
@@ -949,12 +946,15 @@ export function LiveTheaterOverlay({
             },
           ]);
           window.setTimeout(() => {
-            setBullets((prev) => prev.filter((b) => b.id !== id));
+            if (alive) {
+              setBullets((prev) => prev.filter((b) => b.id !== id));
+            }
           }, durMs + 250);
         }
       }
     }).then((fn) => {
-      unlisten = fn;
+      if (!alive) fn();
+      else unlisten = fn;
     });
 
     return () => {
@@ -1169,7 +1169,7 @@ export function LiveTheaterOverlay({
                     replayOn ? "lg-accent-btn" : "lg-surface"
                   }`}
                   style={{
-                    color: replayOn ? "var(--brand-ink)" : "var(--fg)",
+                    color: replayOn ? "var(--surface-active-fg)" : "var(--fg)",
                   }}
                 >
                   <History size={13} />
@@ -1248,7 +1248,7 @@ export function LiveTheaterOverlay({
                     followed ? "lg-surface" : "lg-accent-btn"
                   }`}
                   style={{
-                    color: followed ? "var(--fg)" : "var(--brand-ink)",
+                    color: followed ? "var(--fg)" : "var(--surface-active-fg)",
                   }}
                 >
                   {followed ? <Check size={13.5} /> : <UserPlus size={13.5} />}
@@ -2096,7 +2096,9 @@ export function LiveTheaterOverlay({
                       pureChat ? "lg-accent-btn" : "lg-surface"
                     }`}
                     style={{
-                      color: pureChat ? "var(--brand-ink)" : "var(--fg-secondary)",
+                      color: pureChat
+                        ? "var(--surface-active-fg)"
+                        : "var(--fg-secondary)",
                     }}
                   >
                     <Filter size={10.5} />

@@ -18,9 +18,13 @@ import {
   Wand2,
   WifiOff,
   Sparkles,
+  ShieldCheck,
+  ArchiveRestore,
+  ExternalLink,
 } from "lucide-react";
 import { toast } from "sonner";
 import { WatchStatsView } from "./WatchStatsView";
+import { FavSnapshotVaultPanel } from "./FavSnapshotVaultPanel";
 import {
   api,
   type FavFolder,
@@ -38,10 +42,14 @@ export type LibrarySection =
   | "history"
   | "watch_later"
   | "offline"
+  | "snapshots"
   | "stats"
   | "bookmarks"
   | "following"
   | `fav:${number}`;
+
+type WatchLaterFilter = "all" | "unwatched" | "in_progress" | "finished";
+type WatchLaterDurationFilter = "all" | "short" | "medium" | "long";
 
 interface LibraryViewProps {
   initialSection?: "history" | "watch_later" | "offline" | "stats" | "fav" | "bookmarks";
@@ -86,6 +94,9 @@ export function LibraryView({
     hasMore: false,
   });
   const [watchLater, setWatchLater] = useState<LocalHistoryItem[]>([]);
+  const [wlStatusFilter, setWlStatusFilter] = useState<WatchLaterFilter>("all");
+  const [wlDurFilter, setWlDurFilter] = useState<WatchLaterDurationFilter>("all");
+  const [rescuingFavBvid, setRescuingFavBvid] = useState<string | null>(null);
   const [offlineItems, setOfflineItems] = useState<OfflineCacheView[]>([]);
   const [hasFfmpeg, setHasFfmpeg] = useState(false);
   const [muxingBvid, setMuxingBvid] = useState<string | null>(null);
@@ -217,6 +228,8 @@ export function LibraryView({
           });
           setFollowingPage(nextPage);
           setFollowingHasMore(list.length >= 40);
+        } else if (section === "stats" || section === "snapshots") {
+          // Handled directly by WatchStatsView / FavSnapshotVaultPanel
         } else if (section.startsWith("fav:")) {
           const fid = Number(section.slice(4));
           const nextPage = append ? favPage + 1 : 1;
@@ -328,6 +341,8 @@ export function LibraryView({
         ? "稍后再看（云端同步）"
         : section === "offline"
           ? "离线缓存片库"
+          : section === "snapshots"
+            ? "收藏夹防失效保险箱"
           : section === "stats"
             ? "观影时光舱"
             : section === "bookmarks"
@@ -450,6 +465,7 @@ export function LibraryView({
               ["history", "观看历史", History],
               ["watch_later", "稍后再看", Clock],
               ["offline", `离线缓存${offlineItems.length > 0 ? ` (${offlineItems.length})` : ""}`, HardDrive],
+              ["snapshots", "防失效快照", ShieldCheck],
               ["stats", "观影时光舱", Sparkles],
               ["bookmarks", "视频书签", Bookmark],
               ["following", "我的关注", Users],
@@ -464,10 +480,10 @@ export function LibraryView({
                   setSection(id);
                 }}
                 className={`relative z-10 w-full h-9.5 px-3 rounded-2xl flex items-center gap-2.5 text-[13px] pressable ${
-                  active ? "lg-lens" : "hover:bg-[var(--surface-hover)]"
+                  active ? "lg-lens font-semibold" : "hover:bg-[var(--surface-hover)]"
                 }`}
                 style={{
-                  color: active ? "var(--surface-active-fg)" : "var(--fg)",
+                  color: active ? "var(--lens-fg)" : "var(--fg)",
                   fontWeight: active ? 600 : 500,
                 }}
               >
@@ -535,10 +551,10 @@ export function LibraryView({
                       setSection(id);
                     }}
                     className={`relative z-10 w-full h-9 px-3 rounded-xl flex items-center justify-between gap-2 text-[12.5px] pressable ${
-                      active ? "lg-lens" : "hover:bg-[var(--surface-hover)]"
+                      active ? "lg-lens font-semibold" : "hover:bg-[var(--surface-hover)]"
                     }`}
                     style={{
-                      color: active ? "var(--surface-active-fg)" : "var(--fg)",
+                      color: active ? "var(--lens-fg)" : "var(--fg)",
                       fontWeight: active ? 600 : 500,
                     }}
                   >
@@ -566,7 +582,7 @@ export function LibraryView({
 
       {/* Right Content Wall with Play-All Playlist & In-Section Filter */}
       <section className="space-y-5 min-w-0">
-        {section !== "stats" && (
+        {section !== "stats" && section !== "snapshots" && (
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <h1 className="text-[18px] font-bold tracking-[-0.02em] truncate">
@@ -652,6 +668,11 @@ export function LibraryView({
 
         {section === "stats" ? (
           <WatchStatsView onOpenUpSpace={onOpenUpSpace} />
+        ) : section === "snapshots" ? (
+          <FavSnapshotVaultPanel
+            onPlayVideo={(v) => onPlayVideo(v)}
+            onOpenUpSpace={onOpenUpSpace}
+          />
         ) : loading ? (
           <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-5">
             {Array.from({ length: 8 }).map((_, i) => (
@@ -945,31 +966,142 @@ export function LibraryView({
           </div>
         ) : section === "history" || section === "watch_later" ? (
           (() => {
-            const list = section === "history" ? historyItems : watchLater;
-            if (list.length === 0) {
-              return (
-                <div
-                  className="py-20 text-center text-[13px]"
-                  style={{ color: "var(--fg-muted)" }}
-                >
-                  这里还是空的
-                </div>
-              );
-            }
+            const classifyWl = (h: LocalHistoryItem): WatchLaterFilter => {
+              const p = h.progress ?? 0;
+              const d = h.duration || 0;
+              // Bilibili `/x/v2/history/toview/web` returns `progress = -1` for completely watched items!
+              if (p < 0) return "finished";
+              if (p <= 5) return "unwatched";
+              if (d > 0 && (p >= d - 12 || p / d >= 0.9)) return "finished";
+              return "in_progress";
+            };
+            const wlCounts =
+              section === "watch_later"
+                ? {
+                    all: watchLater.length,
+                    unwatched: watchLater.filter((x) => classifyWl(x) === "unwatched").length,
+                    in_progress: watchLater.filter((x) => classifyWl(x) === "in_progress").length,
+                    finished: watchLater.filter((x) => classifyWl(x) === "finished").length,
+                  }
+                : null;
+            const list =
+              section === "history"
+                ? historyItems
+                : watchLater.filter((h) => {
+                    if (wlStatusFilter !== "all" && classifyWl(h) !== wlStatusFilter) {
+                      return false;
+                    }
+                    if (wlDurFilter === "short" && h.duration > 0 && h.duration >= 900) {
+                      return false;
+                    }
+                    if (
+                      wlDurFilter === "medium" &&
+                      (h.duration < 900 || h.duration > 2700)
+                    ) {
+                      return false;
+                    }
+                    if (wlDurFilter === "long" && h.duration <= 2700) {
+                      return false;
+                    }
+                    return true;
+                  });
             return (
+              <div className="space-y-4">
+                {section === "watch_later" && wlCounts && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      {(
+                        [
+                          ["all", `全部 (${wlCounts.all})`],
+                          ["unwatched", `未看 (${wlCounts.unwatched})`],
+                          ["in_progress", `未看完 (${wlCounts.in_progress})`],
+                          ["finished", `已看完 (${wlCounts.finished})`],
+                        ] as [WatchLaterFilter, string][]
+                      ).map(([id, label]) => {
+                        const active = wlStatusFilter === id;
+                        return (
+                          <button
+                            key={id}
+                            type="button"
+                            onClick={() => setWlStatusFilter(id)}
+                            className={`h-7.5 px-3 rounded-full pressable tabular ${
+                              active ? "lg-lens font-semibold" : "lg-surface"
+                            }`}
+                            style={{
+                              color: active
+                                ? "var(--lens-fg)"
+                                : "var(--fg-secondary)",
+                            }}
+                          >
+                            {label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <div className="flex items-center gap-1 flex-wrap text-[11.5px]">
+                      {(
+                        [
+                          ["all", "不限时长"],
+                          ["short", "<15分 下饭"],
+                          ["medium", "15–45分"],
+                          ["long", ">45分 深度"],
+                        ] as [WatchLaterDurationFilter, string][]
+                      ).map(([id, label]) => {
+                        const active = wlDurFilter === id;
+                        return (
+                          <button
+                            key={id}
+                            type="button"
+                            onClick={() => setWlDurFilter(id)}
+                            className="h-7 px-2.5 rounded-full pressable"
+                            style={{
+                              background: active
+                                ? "var(--surface-active)"
+                                : "transparent",
+                              color: active
+                                ? "var(--surface-active-fg)"
+                                : "var(--fg-muted)",
+                              fontWeight: active ? 600 : 500,
+                            }}
+                          >
+                            {label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+                {list.length === 0 ? (
+                  <div
+                    className="py-20 text-center text-[13px]"
+                    style={{ color: "var(--fg-muted)" }}
+                  >
+                    {section === "watch_later" && watchLater.length > 0
+                      ? "当前状态/时长筛选下暂无视频"
+                      : "这里还是空的"}
+                  </div>
+                ) : (
               <>
                 <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-x-5 gap-y-6">
                   {list.map((h, idx) => {
                     const pct =
-                      h.duration > 0
-                        ? Math.min(100, Math.max(0, (h.progress / h.duration) * 100))
-                        : 0;
+                      h.progress < 0
+                        ? 100
+                        : h.duration > 0
+                          ? Math.min(100, Math.max(0, (h.progress / h.duration) * 100))
+                          : 0;
+                    const wlState =
+                      section === "watch_later" ? classifyWl(h) : null;
                     return (
                       <article
                         key={`${section}-${h.bvid}`}
                         onClick={() => {
                           if (section === "watch_later" && onPlayPlaylist) {
-                            onPlayPlaylist(activeFolderTitle, playableList, idx);
+                            onPlayPlaylist(
+                              activeFolderTitle,
+                              list.map(toVideoCard),
+                              idx,
+                            );
                           } else {
                             onPlayVideo(toVideoCard(h));
                           }
@@ -988,6 +1120,22 @@ export function LibraryView({
                               decoding="async"
                               className="w-full h-full object-cover transition-transform duration-300 ease-out group-hover:scale-[1.03]"
                             />
+                          )}
+                          {wlState === "finished" && (
+                            <span
+                              className="absolute top-2 left-2 px-1.5 py-0.5 rounded-md text-[10px] font-semibold text-white backdrop-blur-md"
+                              style={{ background: "rgba(16, 185, 129, 0.82)" }}
+                            >
+                              已看完
+                            </span>
+                          )}
+                          {wlState === "in_progress" && (
+                            <span
+                              className="absolute top-2 left-2 px-1.5 py-0.5 rounded-md text-[10px] font-semibold text-white backdrop-blur-md"
+                              style={{ background: "rgba(0, 174, 236, 0.82)" }}
+                            >
+                              看到 {Math.round(pct)}%
+                            </span>
                           )}
                           <button
                             onClick={(e) => {
@@ -1060,6 +1208,8 @@ export function LibraryView({
                   </div>
                 )}
               </>
+                )}
+              </div>
             );
           })()
         ) : favMedias.length === 0 ? (
@@ -1094,8 +1244,87 @@ export function LibraryView({
                         alt={v.title}
                         loading="lazy"
                         decoding="async"
-                        className="w-full h-full object-cover transition-transform duration-300 ease-out group-hover:scale-[1.03]"
+                        className={`w-full h-full object-cover transition-transform duration-300 ease-out group-hover:scale-[1.03] ${
+                          v.invalid ? "grayscale-[40%] opacity-80" : ""
+                        }`}
                       />
+                    )}
+                    {v.invalid && (
+                      <span
+                        className="absolute top-2 left-2 px-2 py-0.5 rounded-full text-[10px] font-semibold text-white backdrop-blur-md"
+                        style={{
+                          background: v.snapshot_restored
+                            ? "rgba(16, 185, 129, 0.88)"
+                            : "rgba(244, 63, 94, 0.86)",
+                        }}
+                      >
+                        {v.snapshot_restored ? "快照已还原" : "已失效"}
+                      </span>
+                    )}
+                    {v.invalid && (
+                      <div className="absolute bottom-2 left-2 flex items-center gap-1">
+                        <button
+                          type="button"
+                          disabled={rescuingFavBvid === v.bvid}
+                          onClick={async (e) => {
+                            e.stopPropagation();
+                            setRescuingFavBvid(v.bvid);
+                            try {
+                              const meta = await api.recoverInvalidVideoMeta(
+                                v.bvid,
+                                v.aid,
+                              );
+                              if (meta && meta.title && meta.title !== "已失效视频") {
+                                setFavMedias((prev) =>
+                                  prev.map((x) =>
+                                    x.bvid === v.bvid
+                                      ? {
+                                          ...x,
+                                          title: meta.title,
+                                          cover: meta.cover || x.cover,
+                                          owner_name: meta.owner_name || x.owner_name,
+                                          owner_mid: meta.owner_mid || x.owner_mid,
+                                          snapshot_restored: true,
+                                          badge: "快照已还原",
+                                        }
+                                      : x,
+                                  ),
+                                );
+                                toast.success(`已捞回原信息：${meta.title}`);
+                              } else {
+                                toast.info("未在公开缓存中找到，可点「搜补档」检索全网");
+                              }
+                            } catch (err) {
+                              toast.error(String(err));
+                            } finally {
+                              setRescuingFavBvid(null);
+                            }
+                          }}
+                          className="px-2 py-0.5 rounded-md text-[10px] font-semibold text-white flex items-center gap-1 pressable backdrop-blur-md"
+                          style={{ background: "rgba(0, 174, 236, 0.86)" }}
+                        >
+                          <ArchiveRestore size={10} /> 捞尸
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            const q =
+                              v.title && v.title !== "已失效视频"
+                                ? `${v.title} ${v.owner_name}`.trim()
+                                : v.bvid;
+                            api
+                              .openExternalUrl(
+                                `https://www.bing.com/search?q=${encodeURIComponent(`${q} bilibili 补档`)}`,
+                              )
+                              .catch(() => {});
+                          }}
+                          className="px-2 py-0.5 rounded-md text-[10px] font-semibold text-white flex items-center gap-1 pressable backdrop-blur-md"
+                          style={{ background: "rgba(18, 20, 26, 0.78)" }}
+                        >
+                          <ExternalLink size={10} /> 搜补档
+                        </button>
+                      </div>
                     )}
                     {section.startsWith("fav:") && v.aid > 0 && (
                       <button

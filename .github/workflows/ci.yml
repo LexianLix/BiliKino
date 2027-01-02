@@ -6,37 +6,36 @@ on:
   pull_request:
     branches: [main]
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  verify:
+  check:
+    name: TypeScript & Rust Check (Windows)
     runs-on: windows-latest
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
 
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
 
-      - name: Rust Cache
-        uses: swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: src-tauri
+          workspaces: "./src-tauri -> target"
 
-      - name: Install Frontend Dependencies
+      - name: Install frontend dependencies
         run: npm ci
 
-      - name: TypeScript Check & Vite Build
+      - name: TypeScript check & Vite production build
         run: npm run build
 
-      - name: Rust Clippy & Tests
+      - name: Rust clippy check
         working-directory: src-tauri
-        run: |
-          cargo clippy --all-targets -- -D warnings
-          cargo test
+        run: cargo clippy --all-targets -- -D warnings

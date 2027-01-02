@@ -1,23 +1,34 @@
-import { memo, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
 import {
+  AlertTriangle,
+  CheckCircle2,
   Copy,
+  HelpCircle,
   Loader2,
   MessageCircle,
   Search,
   Send,
+  ShieldAlert,
+  ShieldCheck,
   Smile,
   ThumbsUp,
   Trash2,
   X,
 } from "lucide-react";
 import { toast } from "sonner";
-import type { CommentItem } from "../../lib/api";
+import {
+  api,
+  type CommentItem,
+  type CommentVisibilityResult,
+} from "../../lib/api";
 import { formatCount, formatRelativeTime } from "../../lib/format";
 import { EmotePickerPopover } from "./EmotePickerPopover";
 
 interface PlayerCommentsSectionProps {
+  oid: number;
   minimized: boolean;
   selfMid?: number;
+  commentBlockedWords?: string;
   comments: CommentItem[];
   commentsHasMore: boolean;
   loadingComments: boolean;
@@ -53,8 +64,10 @@ interface PlayerCommentsSectionProps {
 }
 
 export const PlayerCommentsSection = memo(function PlayerCommentsSection({
+  oid,
   minimized,
   selfMid,
+  commentBlockedWords = "",
   comments,
   commentsHasMore,
   loadingComments,
@@ -85,11 +98,43 @@ export const PlayerCommentsSection = memo(function PlayerCommentsSection({
   const [emoteMenuOpen, setEmoteMenuOpen] = useState(false);
   const [replyEmoteOpen, setReplyEmoteOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
+  const [checkingRpid, setCheckingRpid] = useState<number | null>(null);
+  const [visMap, setVisMap] = useState<Record<number, CommentVisibilityResult>>(
+    {},
+  );
 
-  const visibleComments = useMemo(() => {
+  // Reset per-video search & Avalon verification results when switching video
+  useEffect(() => {
+    setVisMap({});
+    setSearchQuery("");
+    setCheckingRpid(null);
+  }, [oid]);
+
+  const blockedCommentTerms = useMemo(
+    () =>
+      commentBlockedWords
+        .split(/[,，\n]/)
+        .map((s) => s.trim().toLowerCase())
+        .filter(Boolean),
+    [commentBlockedWords],
+  );
+
+  const { visibleComments, blockedCount } = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return comments.filter((c) => {
+    let hidden = 0;
+    const out = comments.filter((c) => {
       if (commentUpOnly && !c.is_up_owner) return false;
+      if (
+        blockedCommentTerms.length > 0 &&
+        (!selfMid || c.mid !== selfMid) &&
+        !c.is_up_owner
+      ) {
+        const lower = c.message.toLowerCase();
+        if (blockedCommentTerms.some((t) => lower.includes(t))) {
+          hidden++;
+          return false;
+        }
+      }
       if (!q) return true;
       if (
         c.message.toLowerCase().includes(q) ||
@@ -104,7 +149,35 @@ export const PlayerCommentsSection = memo(function PlayerCommentsSection({
           s.uname.toLowerCase().includes(q),
       );
     });
-  }, [comments, commentUpOnly, searchQuery, expandedReplies]);
+    return { visibleComments: out, blockedCount: hidden };
+  }, [
+    comments,
+    commentUpOnly,
+    searchQuery,
+    expandedReplies,
+    blockedCommentTerms,
+    selfMid,
+  ]);
+
+  const handleCheckVisibility = async (rpid: number, root?: number) => {
+    if (!oid || checkingRpid === rpid) return;
+    setCheckingRpid(rpid);
+    try {
+      const res = await api.checkCommentVisibility(oid, rpid, root);
+      setVisMap((prev) => ({ ...prev, [rpid]: res }));
+      if (res.status === "visible") {
+        toast.success("阿瓦隆检测：该评论全网可见");
+      } else if (res.status === "shadow_hidden") {
+        toast.warning("阿瓦隆检测：游客视角不可见，疑似被隐性吞评（仅自己可见）");
+      } else {
+        toast.info(res.detail);
+      }
+    } catch (e) {
+      toast.error(String(e));
+    } finally {
+      setCheckingRpid(null);
+    }
+  };
 
   if (minimized) return null;
 
@@ -190,6 +263,18 @@ export const PlayerCommentsSection = memo(function PlayerCommentsSection({
           >
             只看 UP 主
           </button>
+          {blockedCount > 0 && (
+            <span
+              className="px-2 py-0.5 rounded-full text-[10.5px] font-mono"
+              style={{
+                background: "var(--input-bg)",
+                color: "var(--fg-muted)",
+              }}
+              title="已根据「设置 → 内容提纯与屏蔽 → 评论区关键词」自动隐藏低质评论"
+            >
+              已屏蔽 {blockedCount}
+            </span>
+          )}
         </div>
       </div>
 
@@ -385,15 +470,63 @@ export const PlayerCommentsSection = memo(function PlayerCommentsSection({
                     <Copy size={12} /> 复制
                   </button>
                   {selfMid && c.mid === selfMid && (
-                    <button
-                      type="button"
-                      onClick={() => onDeleteOwnComment(c.rpid)}
-                      className="flex items-center gap-1 hover:text-rose-500"
-                    >
-                      <Trash2 size={12} /> 删除
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        disabled={checkingRpid === c.rpid}
+                        onClick={() => handleCheckVisibility(c.rpid)}
+                        title="用无 Cookie 游客视角检测此评论是否被 B 站阿瓦隆系统隐性吞评"
+                        className="flex items-center gap-1 hover:text-[var(--brand)] pressable disabled:opacity-50"
+                      >
+                        {checkingRpid === c.rpid ? (
+                          <Loader2 size={12} className="animate-spin" />
+                        ) : (
+                          <ShieldCheck size={12.5} />
+                        )}
+                        <span>防吞评自检</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onDeleteOwnComment(c.rpid)}
+                        className="flex items-center gap-1 hover:text-rose-500"
+                      >
+                        <Trash2 size={12} /> 删除
+                      </button>
+                    </>
                   )}
                 </div>
+
+                {/* Avalon Visibility Check Result Pill */}
+                {visMap[c.rpid] && (
+                  <div
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium"
+                    style={
+                      visMap[c.rpid].status === "visible"
+                        ? {
+                            background: "rgba(16, 185, 129, 0.14)",
+                            color: "#10b981",
+                          }
+                        : visMap[c.rpid].status === "shadow_hidden"
+                          ? {
+                              background: "rgba(244, 63, 94, 0.15)",
+                              color: "#f43f5e",
+                            }
+                          : {
+                              background: "rgba(245, 158, 11, 0.15)",
+                              color: "#f59e0b",
+                            }
+                    }
+                  >
+                    {visMap[c.rpid].status === "visible" ? (
+                      <CheckCircle2 size={12} />
+                    ) : visMap[c.rpid].status === "shadow_hidden" ? (
+                      <ShieldAlert size={12} />
+                    ) : (
+                      <HelpCircle size={12} />
+                    )}
+                    <span>{visMap[c.rpid].detail}</span>
+                  </div>
+                )}
 
                 {/* Inline Reply Box + Emote Picker */}
                 {replyingTo?.root === c.rpid && (
@@ -460,35 +593,135 @@ export const PlayerCommentsSection = memo(function PlayerCommentsSection({
                   </div>
                 )}
 
-                {/* Nested Sub-Replies */}
+                {/* Threaded Tree Sub-Replies */}
                 {subList.length > 0 && (
                   <div
-                    className="mt-2 p-2.5 rounded-xl space-y-1.5 text-[12.5px]"
-                    style={{ background: "var(--surface)" }}
+                    className="mt-2.5 pl-3 py-1.5 space-y-2 text-[12.5px]"
+                    style={{
+                      borderLeft: "2px solid var(--divider)",
+                    }}
                   >
-                    {subList.map((sr) => (
-                      <div key={sr.rpid} className="leading-snug">
-                        <span className="font-semibold mr-1.5">
-                          {sr.uname}:
-                        </span>
-                        <span style={{ color: "var(--fg-secondary)" }}>
-                          {renderCommentWithEmotes(
-                            sr.message,
-                            sr.emotes,
-                            onJumpTime,
+                    {subList.map((sr) => {
+                      const replyTargetMatch = sr.message.match(
+                        /^回复\s*@([^\s:：]+)\s*[:：]\s*([\s\S]*)$/,
+                      );
+                      const replyTargetName = replyTargetMatch?.[1] || null;
+                      const cleanBody = replyTargetMatch?.[2] ?? sr.message;
+                      const srVis = visMap[sr.rpid];
+                      return (
+                        <div
+                          key={sr.rpid}
+                          className="p-2 rounded-xl space-y-1 transition-colors hover:bg-[var(--surface-hover)]"
+                          style={{ background: "var(--surface)" }}
+                        >
+                          <div className="flex items-center flex-wrap gap-1.5 text-[11.5px]">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (sr.mid > 0) onOpenUpSpace(sr.mid, sr.uname);
+                              }}
+                              className="font-semibold hover:text-[var(--brand)]"
+                            >
+                              {sr.uname}
+                            </button>
+                            {sr.is_up_owner && (
+                              <span
+                                className="px-1 py-0.2 rounded text-[9.5px] font-bold text-white"
+                                style={{ background: "var(--brand)" }}
+                              >
+                                UP
+                              </span>
+                            )}
+                            {replyTargetName && (
+                              <span
+                                className="px-1.5 py-0.2 rounded-full text-[10.5px] font-medium"
+                                style={{
+                                  background: "var(--brand-soft)",
+                                  color: "var(--brand-ink)",
+                                }}
+                              >
+                                ↳ @{replyTargetName}
+                              </span>
+                            )}
+                            <span
+                              className="text-[10.5px]"
+                              style={{ color: "var(--fg-muted)" }}
+                            >
+                              {formatRelativeTime(sr.ctime)}
+                            </span>
+                            <div className="ml-auto flex items-center gap-2 text-[11px]" style={{ color: "var(--fg-muted)" }}>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setReplyEmoteOpen(false);
+                                  onSetReplyingTo({
+                                    root: c.rpid,
+                                    parent: sr.rpid,
+                                    uname: sr.uname,
+                                  });
+                                }}
+                                className="hover:text-[var(--brand)]"
+                              >
+                                回复
+                              </button>
+                              {selfMid && sr.mid === selfMid && (
+                                <button
+                                  type="button"
+                                  disabled={checkingRpid === sr.rpid}
+                                  onClick={() => handleCheckVisibility(sr.rpid, c.rpid)}
+                                  title="检测此条楼中楼是否全网可见"
+                                  className="hover:text-[var(--brand)]"
+                                >
+                                  {checkingRpid === sr.rpid ? "检测中…" : "自检"}
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                          <div
+                            className="leading-relaxed break-words"
+                            style={{ color: "var(--fg-secondary)" }}
+                          >
+                            {renderCommentWithEmotes(
+                              cleanBody,
+                              sr.emotes,
+                              onJumpTime,
+                            )}
+                          </div>
+                          {srVis && (
+                            <div
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-medium"
+                              style={
+                                srVis.status === "visible"
+                                  ? {
+                                      background: "rgba(16, 185, 129, 0.14)",
+                                      color: "#10b981",
+                                    }
+                                  : {
+                                      background: "rgba(244, 63, 94, 0.15)",
+                                      color: "#f43f5e",
+                                    }
+                              }
+                            >
+                              {srVis.status === "visible" ? (
+                                <CheckCircle2 size={10.5} />
+                              ) : (
+                                <AlertTriangle size={10.5} />
+                              )}
+                              <span>{srVis.detail}</span>
+                            </div>
                           )}
-                        </span>
-                      </div>
-                    ))}
+                        </div>
+                      );
+                    })}
                     {!expandedReplies[c.rpid] &&
                       c.replies_count > c.sub_replies.length && (
                         <button
                           type="button"
                           onClick={() => onExpandSubReplies(c.rpid)}
-                          className="text-[11.5px] font-medium pt-0.5"
+                          className="text-[11.5px] font-medium pt-0.5 pl-1"
                           style={{ color: "var(--brand)" }}
                         >
-                          展开全部 {c.replies_count} 条回复 ▾
+                          展开全部 {c.replies_count} 条楼中楼 ▾
                         </button>
                       )}
                   </div>

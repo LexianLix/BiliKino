@@ -344,7 +344,9 @@ export function UpSpaceView({
                 specialCare ? "lg-lens" : "lg-surface"
               }`}
               style={{
-                color: specialCare ? "var(--accent-ink)" : "var(--fg-secondary)",
+                color: specialCare
+                  ? "var(--lens-fg)"
+                  : "var(--fg-secondary)",
               }}
             >
               {specialCare ? <BellRing size={14} /> : <Bell size={14} />}
@@ -356,7 +358,7 @@ export function UpSpaceView({
                 following ? "lg-surface" : "lg-accent-btn"
               }`}
               style={{
-                color: following ? "var(--fg)" : "var(--brand-ink)",
+                color: following ? "var(--fg)" : "var(--surface-active-fg)",
               }}
             >
               {following ? <Check size={14} /> : <UserPlus size={14} />}
@@ -368,7 +370,7 @@ export function UpSpaceView({
 
       {/* Space Navigation Tabs + In-Space Video Search + Video Sort Pills */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <HorizontalRail innerClassName="flex items-center gap-1">
+        <HorizontalRail innerClassName="flex items-center gap-1 py-0.5">
           <div className="lg-capsule p-1 rounded-full inline-flex items-center gap-0.5 shrink-0">
             {tabs.map(([id, label]) => {
               const active = tab === id;
@@ -378,9 +380,7 @@ export function UpSpaceView({
                   onClick={() => setTab(id)}
                   className="relative z-10 h-8 px-4 rounded-full text-[12.5px] shrink-0 pressable"
                   style={{
-                    color: active
-                      ? "var(--surface-active-fg)"
-                      : "var(--fg-secondary)",
+                    color: active ? "var(--lens-fg)" : "var(--fg-secondary)",
                     fontWeight: active ? 600 : 500,
                   }}
                 >
@@ -438,9 +438,7 @@ export function UpSpaceView({
                       active ? "lg-lens" : ""
                     }`}
                     style={{
-                      color: active
-                        ? "var(--surface-active-fg)"
-                        : "var(--fg-secondary)",
+                      color: active ? "var(--lens-fg)" : "var(--fg-secondary)",
                       fontWeight: active ? 600 : 500,
                     }}
                   >
@@ -632,10 +630,10 @@ export function UpSpaceView({
                     <button
                       onClick={() => handleOpenFolderPlay(f)}
                       title="一键连播该收藏夹"
-                      className="w-8 h-8 rounded-full flex items-center justify-center pressable hover:bg-[var(--brand)] hover:text-white shrink-0"
+                      className="w-8 h-8 rounded-full flex items-center justify-center pressable hover:bg-[var(--surface-active)] hover:text-[var(--surface-active-fg)] shrink-0"
                       style={{
                         background: "var(--brand-soft)",
-                        color: "var(--brand)",
+                        color: "var(--fg)",
                       }}
                     >
                       <Play size={13} fill="currentColor" strokeWidth={0} className="translate-x-[1px]" />

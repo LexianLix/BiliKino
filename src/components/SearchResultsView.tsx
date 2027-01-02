@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { motion } from "motion/react";
-import { Users, Film, Radio, Loader2, RotateCw } from "lucide-react";
+import { Users, Film, Radio, Loader2, RotateCw, Sparkles } from "lucide-react";
 import { toast } from "sonner";
 import {
   api,
@@ -8,10 +8,16 @@ import {
   type BangumiTimelineItem,
   type LiveRoom,
   type UpSearchItem,
+  type UserPreferences,
   type VideoCard,
 } from "../lib/api";
 import { formatCount } from "../lib/format";
 import { VideoWall } from "./VideoWall";
+import {
+  calcLikeRatioPct,
+  FeedPurifyControls,
+  purifyVideoList,
+} from "./FeedPurifyBar";
 
 type SearchTab = "video" | "bangumi" | "live" | "user";
 type SearchOrder = "totalrank" | "click" | "pubdate" | "dm";
@@ -46,9 +52,13 @@ const SEARCH_TIDS: { id: number; label: string }[] = [
 interface SearchResultsViewProps {
   keyword: string;
   refreshToken?: number;
+  prefs?: UserPreferences;
+  onUpdatePrefs?: (patch: Partial<UserPreferences>) => void;
+  followedMids?: Set<number>;
   blockedUpMids?: number[];
   blockedKeywords?: string;
   onPlayVideo: (video: VideoCard) => void;
+  onOpenInTab?: (video: VideoCard) => void;
   onOpenBangumi?: (detail: BangumiDetail) => void;
   onOpenLive?: (room: LiveRoom) => void;
   onOpenUpSpace: (mid: number, fallbackName?: string) => void;
@@ -60,9 +70,13 @@ interface SearchResultsViewProps {
 export function SearchResultsView({
   keyword,
   refreshToken = 0,
+  prefs,
+  onUpdatePrefs,
+  followedMids,
   blockedUpMids = [],
   blockedKeywords = "",
   onPlayVideo,
+  onOpenInTab,
   onOpenBangumi,
   onOpenLive,
   onOpenUpSpace,
@@ -85,6 +99,48 @@ export function SearchResultsView({
   const [openingSeasonId, setOpeningSeasonId] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const sentinelRef = useRef<HTMLDivElement | null>(null);
+
+  const purifySearch = Boolean(prefs?.search_purify_enabled);
+
+  const { displayedVideos, purifiedHidden } = useMemo(() => {
+    let list = videos;
+    let hidden = 0;
+    if (prefs) {
+      const res = purifyVideoList(list, prefs, followedMids);
+      list = res.items;
+      hidden += res.hiddenCount;
+    }
+    if (purifySearch) {
+      // Remove <180s short clips & deduplicate copycat titles, then re-rank by like-to-view quality score!
+      const seenTitles = new Set<string>();
+      const cleaned: VideoCard[] = [];
+      for (const v of list) {
+        if (v.duration > 0 && v.duration < 120) {
+          hidden++;
+          continue;
+        }
+        const normTitle = v.title
+          .toLowerCase()
+          .replace(/[\s【】[\]()（）!！?？.,，。·\-_]+/g, "")
+          .slice(0, 22);
+        if (normTitle.length >= 8 && seenTitles.has(normTitle)) {
+          hidden++;
+          continue;
+        }
+        if (normTitle.length >= 8) seenTitles.add(normTitle);
+        cleaned.push(v);
+      }
+      cleaned.sort((a, b) => {
+        const ra = calcLikeRatioPct(a) ?? 0;
+        const rb = calcLikeRatioPct(b) ?? 0;
+        const scoreA = ra * Math.log10((a.views || 10) + 10);
+        const scoreB = rb * Math.log10((b.views || 10) + 10);
+        return scoreB - scoreA;
+      });
+      list = cleaned;
+    }
+    return { displayedVideos: list, purifiedHidden: hidden };
+  }, [videos, prefs, followedMids, purifySearch]);
 
   const load = useCallback(
     async (pn: number, append: boolean) => {
@@ -195,9 +251,7 @@ export function SearchResultsView({
                   onClick={() => setTab(id)}
                   className="relative z-10 h-8 px-4 rounded-full text-[12.5px] pressable"
                   style={{
-                    color: active
-                      ? "var(--surface-active-fg)"
-                      : "var(--fg-secondary)",
+                    color: active ? "var(--lens-fg)" : "var(--fg-secondary)",
                     fontWeight: active ? 600 : 500,
                   }}
                 >
@@ -215,7 +269,7 @@ export function SearchResultsView({
           </div>
 
           {tab === "video" && (
-            <div className="flex items-center gap-1 flex-wrap">
+            <div className="flex items-center gap-1.5 flex-wrap">
               {ORDERS.map((o) => {
                 const active = order === o.id;
                 return (
@@ -233,6 +287,33 @@ export function SearchResultsView({
                   </button>
                 );
               })}
+              {prefs && onUpdatePrefs && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdatePrefs({ search_purify_enabled: !purifySearch })
+                    }
+                    title="一键去短切片（<2分钟）、去重同标题营销搬运，并按赞播比高质量二次重排"
+                    className={`h-8 px-3 rounded-full text-[12px] font-medium flex items-center gap-1 pressable ${
+                      purifySearch ? "lg-accent-btn" : "lg-surface"
+                    }`}
+                    style={{
+                      color: purifySearch
+                        ? "var(--surface-active-fg)"
+                        : "var(--fg-secondary)",
+                    }}
+                  >
+                    <Sparkles size={12} />
+                    <span>去切片重排</span>
+                  </button>
+                  <FeedPurifyControls
+                    prefs={prefs}
+                    onUpdatePrefs={onUpdatePrefs}
+                    hiddenCount={purifiedHidden}
+                  />
+                </>
+              )}
             </div>
           )}
         </div>
@@ -287,12 +368,28 @@ export function SearchResultsView({
 
       {tab === "video" ? (
         <VideoWall
-          videos={videos}
+          videos={displayedVideos}
           loading={loading}
           error={error}
+          purifiedHiddenCount={purifiedHidden}
+          onResetPurify={
+            onUpdatePrefs
+              ? () =>
+                  onUpdatePrefs({
+                    search_purify_enabled: false,
+                    hide_charging_videos: false,
+                    min_like_ratio: 0,
+                    min_rcmd_likes: 0,
+                    min_rcmd_duration: 0,
+                    min_rcmd_views: 0,
+                    hide_short_vertical: false,
+                  })
+              : undefined
+          }
           blockedUpMids={blockedUpMids}
           blockedKeywords={blockedKeywords}
           onPlayVideo={onPlayVideo}
+          onOpenInTab={onOpenInTab}
           onOpenUpSpace={onOpenUpSpace}
           onToggleWatchLater={onToggleWatchLater}
           onQueueAudio={onQueueAudio}
