@@ -429,7 +429,7 @@ export function UpdateAvailableModal({
     }
     let disposed = false;
     let unlisten: (() => void) | null = null;
-    listen<UpdateDownloadProgress>("update-download-progress", (ev) => {
+    listen<UpdateDownloadProgress>("bilikino-update-progress", (ev) => {
       if (disposed) return;
       setProgress(ev.payload);
       if (ev.payload.error) {
