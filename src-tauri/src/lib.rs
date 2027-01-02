@@ -74,20 +74,55 @@ fn sync_global_shortcuts(app: &AppHandle, prefs: &UserPreferences, boss_slot: &A
     }
 }
 
+static BOSS_HIDDEN_WINDOWS: std::sync::OnceLock<StdMutex<Vec<String>>> =
+    std::sync::OnceLock::new();
+
 fn handle_boss_key_toggle(app: &AppHandle) {
-    let any_visible = app
+    let slot = BOSS_HIDDEN_WINDOWS.get_or_init(|| StdMutex::new(Vec::new()));
+    let visible_labels: Vec<String> = app
         .webview_windows()
-        .values()
-        .any(|w| w.is_visible().unwrap_or(false));
-    if any_visible {
+        .iter()
+        .filter_map(|(label, w)| {
+            if w.is_visible().unwrap_or(false) {
+                Some(label.clone())
+            } else {
+                None
+            }
+        })
+        .collect();
+    if !visible_labels.is_empty() {
         let _ = app.emit("bilikino-boss-mute", true);
-        for (_, w) in app.webview_windows() {
-            let _ = w.hide();
+        if let Ok(mut saved) = slot.lock() {
+            *saved = visible_labels.clone();
         }
-    } else if let Some(main_w) = app.get_webview_window("main") {
-        let _ = main_w.show();
-        let _ = main_w.unminimize();
-        let _ = main_w.set_focus();
+        for label in visible_labels {
+            if let Some(w) = app.get_webview_window(&label) {
+                let _ = w.hide();
+            }
+        }
+    } else {
+        let to_restore: Vec<String> = slot
+            .lock()
+            .map(|mut s| std::mem::take(&mut *s))
+            .unwrap_or_default();
+        let mut restored_any = false;
+        for label in to_restore {
+            if let Some(w) = app.get_webview_window(&label) {
+                let _ = w.show();
+                let _ = w.unminimize();
+                if label == "main" {
+                    let _ = w.set_focus();
+                }
+                restored_any = true;
+            }
+        }
+        if !restored_any {
+            if let Some(main_w) = app.get_webview_window("main") {
+                let _ = main_w.show();
+                let _ = main_w.unminimize();
+                let _ = main_w.set_focus();
+            }
+        }
         let _ = app.emit("bilikino-boss-mute", false);
     }
 }
@@ -197,37 +232,37 @@ async fn get_bangumi_index(
 #[tauri::command]
 async fn post_comment_generic(
     state: State<'_, AppState>,
-    oid: u64,
+    oid: String,
     rtype: u32,
     message: String,
 ) -> Result<String, String> {
     state
         .bili
-        .post_comment_generic(oid, rtype, &message)
+        .post_comment_generic(&oid, rtype, &message)
         .await
 }
 
 #[tauri::command]
 async fn delete_comment(
     state: State<'_, AppState>,
-    oid: u64,
+    oid: String,
     rtype: u32,
     rpid: u64,
 ) -> Result<String, String> {
-    state.bili.delete_comment(oid, rtype, rpid).await
+    state.bili.delete_comment(&oid, rtype, rpid).await
 }
 
 #[tauri::command]
 async fn action_like_comment_generic(
     state: State<'_, AppState>,
-    oid: u64,
+    oid: String,
     rtype: u32,
     rpid: u64,
     like: bool,
 ) -> Result<String, String> {
     state
         .bili
-        .action_like_comment_generic(oid, rtype, rpid, like)
+        .action_like_comment_generic(&oid, rtype, rpid, like)
         .await
 }
 
@@ -535,14 +570,14 @@ async fn action_like_dynamic(
 #[tauri::command]
 async fn get_comments_generic(
     state: State<'_, AppState>,
-    oid: u64,
+    oid: String,
     rtype: u32,
     page: u32,
     mode: u32,
 ) -> Result<Vec<CommentItem>, String> {
     state
         .bili
-        .fetch_comments_generic(oid, rtype, page, mode)
+        .fetch_comments_generic(&oid, rtype, page, mode)
         .await
 }
 
@@ -1151,24 +1186,30 @@ async fn list_offline_caches(state: State<'_, AppState>) -> Result<Vec<OfflineCa
 }
 
 #[tauri::command]
-async fn delete_offline_cache(state: State<'_, AppState>, bvid: String) -> Result<(), String> {
-    state.bili.delete_offline_cache(&bvid).await
+async fn delete_offline_cache(
+    state: State<'_, AppState>,
+    bvid: String,
+    cid: Option<u64>,
+) -> Result<(), String> {
+    state.bili.delete_offline_cache(&bvid, cid).await
 }
 
 #[tauri::command]
 async fn mux_offline_cache(
     state: State<'_, AppState>,
     bvid: String,
+    cid: Option<u64>,
 ) -> Result<OfflineCacheView, String> {
-    state.bili.mux_offline_cache(&bvid).await
+    state.bili.mux_offline_cache(&bvid, cid).await
 }
 
 #[tauri::command]
 async fn get_offline_play_bundle(
     state: State<'_, AppState>,
     bvid: String,
+    cid: Option<u64>,
 ) -> Result<OfflinePlayBundle, String> {
-    state.bili.get_offline_play_bundle(&bvid).await
+    state.bili.get_offline_play_bundle(&bvid, cid).await
 }
 
 #[tauri::command]
@@ -1308,6 +1349,7 @@ async fn open_popout_window(
     target_id: String,
     title: String,
     initial_time: Option<f64>,
+    cid: Option<u64>,
 ) -> Result<String, String> {
     let ts = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1323,6 +1365,11 @@ async fn open_popout_window(
     if let Some(t) = initial_time {
         if t > 1.0 {
             url_str.push_str(&format!("&t={:.1}", t));
+        }
+    }
+    if let Some(c) = cid {
+        if c > 0 {
+            url_str.push_str(&format!("&cid={}", c));
         }
     }
     let prefs = state.bili.get_prefs().await;
@@ -1696,6 +1743,14 @@ async fn record_sponsor_saved(
 }
 
 #[tauri::command]
+async fn revert_sponsor_saved(
+    state: State<'_, AppState>,
+    seconds: u64,
+) -> Result<SponsorStats, String> {
+    Ok(state.bili.revert_sponsor_saved(seconds).await)
+}
+
+#[tauri::command]
 async fn get_sponsor_stats(state: State<'_, AppState>) -> Result<SponsorStats, String> {
     Ok(state.bili.get_sponsor_stats().await)
 }
@@ -2036,6 +2091,7 @@ pub fn run() {
             recover_invalid_video_meta,
             export_fav_snapshots,
             record_sponsor_saved,
+            revert_sponsor_saved,
             get_sponsor_stats,
             export_diagnostic_report,
         ])

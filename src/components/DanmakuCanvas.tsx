@@ -53,6 +53,7 @@ interface DanmakuCanvasProps {
 }
 
 interface ActiveBullet {
+  id: number;
   text: string;
   count: number;
   color: string;
@@ -204,11 +205,13 @@ export function DanmakuCanvas({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const sizeRef = useRef({ width: 0, height: 0, dpr: 1 });
   const [hoveredBullet, setHoveredBullet] = useState<{
+    id: number;
     text: string;
     x: number;
     y: number;
   } | null>(null);
-  const hoveredTextRef = useRef<string | null>(null);
+  const hoveredIdRef = useRef<number | null>(null);
+  const bulletSeqRef = useRef(1);
   const hoverMenuLockRef = useRef(false);
   const maskIndexRef = useRef<DanmakuMaskIndex | null>(null);
   const maskSegCacheRef = useRef<Map<number, DanmakuMaskFrame[]>>(new Map());
@@ -411,32 +414,67 @@ export function DanmakuCanvas({
   const itemsRef = useRef<ProcessedDanmaku[]>(processedItems);
   itemsRef.current = processedItems;
 
-  // Immediately inject user's freshly sent bullet without resetting existing bullets
+  // Immediately inject user's freshly sent bullet onto an unoccupied lane
   useEffect(() => {
     if (!injected || !canvasRef.current) return;
     const ctx = canvasRef.current.getContext("2d");
     const { width, height, dpr } = sizeRef.current;
     if (!ctx || width < 60) return;
     const d = injected.item;
+    const fs = configRef.current.fontSize;
+    const lineHeight = Math.round(fs * 1.44);
+    const topPadding = 52;
+    const clampedArea = Math.max(0.25, Math.min(1, configRef.current.areaRatio || 0.75));
+    const usableHeight = Math.max(lineHeight * 2, height * clampedArea - topPadding);
+    const maxLanes = Math.max(2, Math.floor(usableHeight / lineHeight));
     const ras = rasterizeBulletSprite(
       ctx,
       d.text,
       1,
       d.color || "#FFFFFF",
-      configRef.current.fontSize,
+      fs,
       dpr,
       true,
     );
     const isTop = d.mode === 5;
     const isBottom = d.mode === 4;
-    stateRef.current.bullets.push({
+    const bullets = stateRef.current.bullets;
+    let lane = 0;
+    if (isTop || isBottom) {
+      const used = new Set(bullets.filter((b) => b.mode === d.mode).map((b) => b.lane));
+      for (let i = 0; i < Math.min(4, maxLanes); i++) {
+        if (!used.has(i)) {
+          lane = i;
+          break;
+        }
+      }
+    } else {
+      for (let i = 0; i < maxLanes; i++) {
+        const blocked = bullets.some(
+          (b) => b.mode !== 4 && b.mode !== 5 && b.lane === i && b.x + b.width + 36 > width,
+        );
+        if (!blocked) {
+          lane = i;
+          break;
+        }
+      }
+    }
+    const bottomBase = Math.min(
+      height - 96,
+      Math.max(topPadding + lineHeight, Math.round(height * clampedArea) - 36),
+    );
+    const y = isBottom
+      ? Math.max(topPadding, bottomBase - lane * lineHeight)
+      : topPadding + lane * lineHeight;
+    bullets.push({
+      id: bulletSeqRef.current++,
       text: d.text,
       count: 1,
       color: d.color || "#FFFFFF",
       mode: d.mode,
-      lane: 0,
+      lane,
       x: isTop || isBottom ? Math.max(16, (width - ras.textWidth) / 2) : width + 10,
-      y: isBottom ? height - 110 : 62,
+      y,
       width: ras.textWidth,
       velocity:
         isTop || isBottom
@@ -582,10 +620,15 @@ export function DanmakuCanvas({
                 fs,
                 dpr,
               );
+              const bottomBase = Math.min(
+                height - 96,
+                Math.max(topPadding + lineHeight, Math.round(height * clampedArea) - 36),
+              );
               const y = isTop
                 ? topPadding + chosenLane * lineHeight
-                : height - 96 - chosenLane * lineHeight;
+                : Math.max(topPadding, bottomBase - chosenLane * lineHeight);
               st.bullets.push({
+                id: bulletSeqRef.current++,
                 text: d.text,
                 count: d.count,
                 color: d.color || "#FFFFFF",
@@ -638,6 +681,7 @@ export function DanmakuCanvas({
               );
               const newVel = (112 + Math.min(ras.textWidth, 360) * 0.14) * cfg.speed;
               const bullet: ActiveBullet = {
+                id: bulletSeqRef.current++,
                 text: d.text,
                 count: d.count,
                 color: d.color || "#FFFFFF",
@@ -666,13 +710,13 @@ export function DanmakuCanvas({
       ctx.clearRect(0, 0, width, height);
       if (st.bullets.length > 0) {
         ctx.globalAlpha = cfg.opacity;
-        const frozenText = hoveredTextRef.current;
+        const frozenId = hoveredIdRef.current;
         const speedFactor = dt * rate;
         let writeIdx = 0;
 
         for (let i = 0; i < st.bullets.length; i++) {
           const b = st.bullets[i];
-          const isFrozen = frozenText !== null && frozenText === b.text;
+          const isFrozen = frozenId !== null && frozenId === b.id;
           if (playing && !isFrozen) {
             if (b.mode === 4 || b.mode === 5) {
               b.remaining -= dt;
@@ -728,13 +772,26 @@ export function DanmakuCanvas({
     const canvas = canvasRef.current;
     const parent = canvas?.parentElement;
     if (!canvas || !parent || !enabled || (!onCopyBullet && !onBlockBullet)) {
+      hoverMenuLockRef.current = false;
       setHoveredBullet(null);
-      hoveredTextRef.current = null;
+      hoveredIdRef.current = null;
       return;
     }
     let lastHitCheck = 0;
     const onMove = (e: MouseEvent) => {
       if (hoverMenuLockRef.current) return;
+      const targetEl = e.target as HTMLElement | null;
+      if (
+        targetEl?.closest(
+          "button, input, textarea, select, .lg-cinema, .lg-cinema-drawer, .lg-popover",
+        )
+      ) {
+        if (hoveredIdRef.current !== null) {
+          hoveredIdRef.current = null;
+          setHoveredBullet(null);
+        }
+        return;
+      }
       const now = performance.now();
       if (now - lastHitCheck < 45) return;
       lastHitCheck = now;
@@ -749,20 +806,21 @@ export function DanmakuCanvas({
           my <= b.y + fontSize + 6,
       );
       if (hit) {
-        hoveredTextRef.current = hit.text;
+        hoveredIdRef.current = hit.id;
         setHoveredBullet({
+          id: hit.id,
           text: hit.text,
           x: Math.max(84, Math.min(rect.width - 84, hit.x + hit.width / 2)),
           y: Math.max(44, hit.y - 6),
         });
-      } else if (hoveredTextRef.current) {
-        hoveredTextRef.current = null;
+      } else if (hoveredIdRef.current !== null) {
+        hoveredIdRef.current = null;
         setHoveredBullet(null);
       }
     };
     const onLeave = () => {
       if (hoverMenuLockRef.current) return;
-      hoveredTextRef.current = null;
+      hoveredIdRef.current = null;
       setHoveredBullet(null);
     };
     parent.addEventListener("mousemove", onMove, { passive: true });
@@ -786,7 +844,7 @@ export function DanmakuCanvas({
           }}
           onMouseLeave={() => {
             hoverMenuLockRef.current = false;
-            hoveredTextRef.current = null;
+            hoveredIdRef.current = null;
             setHoveredBullet(null);
           }}
           onClick={(e) => e.stopPropagation()}
@@ -799,7 +857,7 @@ export function DanmakuCanvas({
               onClick={() => {
                 onCopyBullet(hoveredBullet.text);
                 hoverMenuLockRef.current = false;
-                hoveredTextRef.current = null;
+                hoveredIdRef.current = null;
                 setHoveredBullet(null);
               }}
               className="px-2 py-0.5 rounded-full hover:bg-white/20 pressable whitespace-nowrap"
@@ -813,7 +871,7 @@ export function DanmakuCanvas({
               onClick={() => {
                 onBlockBullet(hoveredBullet.text);
                 hoverMenuLockRef.current = false;
-                hoveredTextRef.current = null;
+                hoveredIdRef.current = null;
                 setHoveredBullet(null);
               }}
               className="px-2 py-0.5 rounded-full hover:bg-rose-500/45 text-rose-200 pressable whitespace-nowrap"

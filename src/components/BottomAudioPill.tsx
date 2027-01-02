@@ -23,6 +23,7 @@ interface BottomAudioPillProps {
   currentIdx: number;
   playing: boolean;
   sleepRemainingSec: number | null;
+  hidden?: boolean;
   liftAboveDock?: boolean;
   onOpenMusicRoom?: () => void;
   onResumeVideo: () => void;
@@ -38,6 +39,7 @@ export function BottomAudioPill({
   currentIdx,
   playing,
   sleepRemainingSec,
+  hidden = false,
   liftAboveDock = false,
   onOpenMusicRoom,
   onResumeVideo,
@@ -51,7 +53,7 @@ export function BottomAudioPill({
 
   return (
     <AnimatePresence>
-      {current && (
+      {current && !hidden && (
         <motion.div
           initial={{ opacity: 0, y: 20, scale: 0.95 }}
           animate={{ opacity: 1, y: 0, scale: 1 }}

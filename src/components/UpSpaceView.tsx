@@ -52,6 +52,12 @@ interface UpSpaceViewProps {
   selfProfile?: UserProfile | null;
   fallbackName?: string;
   refreshToken?: number;
+  hideDynamicAds?: boolean;
+  blockedUpMids?: number[];
+  blockedKeywords?: string;
+  gridCols?: number;
+  hoverVideoPreview?: boolean;
+  onFollowChanged?: () => void;
   onPlayVideo: (video: VideoCard, initialTime?: number) => void;
   onPlayPlaylist?: (title: string, items: VideoCard[], startIndex?: number) => void;
   onOpenBangumi: (detail: BangumiDetail) => void;
@@ -67,6 +73,12 @@ export function UpSpaceView({
   selfProfile,
   fallbackName,
   refreshToken = 0,
+  hideDynamicAds = true,
+  blockedUpMids = [],
+  blockedKeywords = "",
+  gridCols,
+  hoverVideoPreview = true,
+  onFollowChanged,
   onPlayVideo,
   onPlayPlaylist,
   onOpenBangumi,
@@ -96,7 +108,11 @@ export function UpSpaceView({
   const [myHistory, setMyHistory] = useState<LocalHistoryItem[]>([]);
   const [myFolders, setMyFolders] = useState<FavFolder[]>([]);
   const [myBangumi, setMyBangumi] = useState<BangumiTimelineItem[]>([]);
+  const [myBgPage, setMyBgPage] = useState(1);
+  const [myBgHasMore, setMyBgHasMore] = useState(false);
   const [myFollowings, setMyFollowings] = useState<UpSearchItem[]>([]);
+  const [myFolPage, setMyFolPage] = useState(1);
+  const [myFolHasMore, setMyFolHasMore] = useState(false);
   const [myBookmarks, setMyBookmarks] = useState<VideoBookmark[]>([]);
 
   useEffect(() => {
@@ -112,12 +128,21 @@ export function UpSpaceView({
       }
       try {
         const res = await api.getUpSpace(mid, pn, ord, kw);
-        setBundle(res);
+        setBundle((prev) =>
+          append && prev
+            ? { ...res, total: Math.max(res.total, prev.total) }
+            : res,
+        );
         if (!append) setFollowing(res.profile.following);
-        setVideos((prev) => (append ? [...prev, ...res.videos] : res.videos));
+        setVideos((prev) => {
+          if (!append) return res.videos;
+          const seen = new Set(prev.map((v) => v.bvid));
+          return [...prev, ...res.videos.filter((v) => v.bvid && !seen.has(v.bvid))];
+        });
         setPage(pn);
       } catch (e) {
-        setError(String(e));
+        if (!append) setError(String(e));
+        else toast.error(`加载更多投稿失败: ${String(e)}`);
       } finally {
         setLoading(false);
         setLoadingMore(false);
@@ -154,11 +179,19 @@ export function UpSpaceView({
       .catch(() => {});
     api
       .getMyBangumi(1)
-      .then((bg) => setMyBangumi(bg))
+      .then((bg) => {
+        setMyBangumi(bg);
+        setMyBgPage(1);
+        setMyBgHasMore(bg.length >= 15);
+      })
       .catch(() => {});
     api
       .getFollowings(1)
-      .then((fl) => setMyFollowings(fl))
+      .then((fl) => {
+        setMyFollowings(fl);
+        setMyFolPage(1);
+        setMyFolHasMore(fl.length >= 40);
+      })
       .catch(() => {});
     api
       .getBookmarks()
@@ -170,6 +203,7 @@ export function UpSpaceView({
     try {
       const msg = await api.actionFollow(mid, !following);
       setFollowing(!following);
+      onFollowChanged?.();
       toast.success(msg);
     } catch (e) {
       const m = String(e);
@@ -630,11 +664,7 @@ export function UpSpaceView({
                     <button
                       onClick={() => handleOpenFolderPlay(f)}
                       title="一键连播该收藏夹"
-                      className="w-8 h-8 rounded-full flex items-center justify-center pressable hover:bg-[var(--surface-active)] hover:text-[var(--surface-active-fg)] shrink-0"
-                      style={{
-                        background: "var(--brand-soft)",
-                        color: "var(--fg)",
-                      }}
+                      className="lg-surface w-8 h-8 rounded-full flex items-center justify-center pressable hover:bg-[var(--surface-active)] hover:text-[var(--surface-active-fg)] shrink-0"
                     >
                       <Play size={13} fill="currentColor" strokeWidth={0} className="translate-x-[1px]" />
                     </button>
@@ -798,73 +828,128 @@ export function UpSpaceView({
             还没有追番记录
           </div>
         ) : (
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-x-5 gap-y-7">
-            {myBangumi.map((b) => (
-              <article
-                key={`bg-${b.season_id}`}
-                onClick={() => handleOpenBangumiItem(b.season_id)}
-                className="video-tile group cursor-pointer select-none"
-              >
-                <div
-                  className="relative aspect-[3/4] rounded-[12px] overflow-hidden"
-                  style={{ background: "var(--skeleton)" }}
+          <div className="space-y-4">
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-x-5 gap-y-7">
+              {myBangumi.map((b) => (
+                <article
+                  key={`bg-${b.season_id}`}
+                  onClick={() => handleOpenBangumiItem(b.season_id)}
+                  className="video-tile group cursor-pointer select-none"
                 >
-                  {b.cover && (
-                    <img
-                      src={b.cover}
-                      alt={b.title}
-                      loading="lazy"
-                      className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-300"
-                    />
-                  )}
-                </div>
-                <h3 className="mt-2 text-[13px] font-semibold line-clamp-2 group-hover:text-[var(--brand)]">
-                  {b.title}
-                </h3>
-                {b.pub_index && (
                   <div
-                    className="text-[11.5px] truncate mt-0.5"
-                    style={{ color: "var(--fg-muted)" }}
+                    className="relative aspect-[3/4] rounded-[12px] overflow-hidden"
+                    style={{ background: "var(--skeleton)" }}
                   >
-                    {b.pub_index}
+                    {b.cover && (
+                      <img
+                        src={b.cover}
+                        alt={b.title}
+                        loading="lazy"
+                        className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-300"
+                      />
+                    )}
                   </div>
-                )}
-              </article>
-            ))}
+                  <h3 className="mt-2 text-[13px] font-semibold line-clamp-2 group-hover:text-[var(--brand)]">
+                    {b.title}
+                  </h3>
+                  {b.pub_index && (
+                    <div
+                      className="text-[11.5px] truncate mt-0.5"
+                      style={{ color: "var(--fg-muted)" }}
+                    >
+                      {b.pub_index}
+                    </div>
+                  )}
+                </article>
+              ))}
+            </div>
+            {myBgHasMore && (
+              <div className="flex justify-center">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      const next = myBgPage + 1;
+                      const list = await api.getMyBangumi(next);
+                      setMyBangumi((prev) => {
+                        const seen = new Set(prev.map((x) => x.season_id));
+                        return [
+                          ...prev,
+                          ...list.filter((x) => !seen.has(x.season_id)),
+                        ];
+                      });
+                      setMyBgPage(next);
+                      setMyBgHasMore(list.length >= 15);
+                    } catch (e) {
+                      toast.error(String(e));
+                    }
+                  }}
+                  className="lg-surface h-9 px-5 rounded-full text-[12.5px] font-medium pressable"
+                >
+                  加载更多追番
+                </button>
+              </div>
+            )}
           </div>
         )
       )}
 
       {/* TAB: MY FOLLOWINGS */}
       {tab === "following" && isSelf && (
-        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">
-          {myFollowings.map((u) => (
-            <button
-              key={u.mid}
-              onClick={() => onOpenUpSpace(u.mid, u.uname)}
-              className="p-3.5 rounded-[16px] flex items-center gap-3 text-left pressable hover:bg-[var(--surface)] transition-colors"
-              style={{ border: "1px solid var(--divider)" }}
-            >
-              {u.face && (
-                <img
-                  src={u.face}
-                  alt=""
-                  className="w-11 h-11 rounded-full object-cover shrink-0"
-                />
-              )}
-              <div className="min-w-0 flex-1">
-                <div className="text-[13.5px] font-semibold truncate">
-                  {u.uname}
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">
+            {myFollowings.map((u) => (
+              <button
+                key={u.mid}
+                onClick={() => onOpenUpSpace(u.mid, u.uname)}
+                className="p-3.5 rounded-[16px] flex items-center gap-3 text-left pressable hover:bg-[var(--surface)] transition-colors"
+                style={{ border: "1px solid var(--divider)" }}
+              >
+                {u.face && (
+                  <img
+                    src={u.face}
+                    alt=""
+                    className="w-11 h-11 rounded-full object-cover shrink-0"
+                  />
+                )}
+                <div className="min-w-0 flex-1">
+                  <div className="text-[13.5px] font-semibold truncate">
+                    {u.uname}
+                  </div>
+                  <div
+                    className="text-[12px] line-clamp-1 mt-0.5"
+                    style={{ color: "var(--fg-muted)" }}
+                  >
+                    {u.sign || "点击进入主页"}
+                  </div>
                 </div>
-                <div
-                  className="text-[12px] line-clamp-1 mt-0.5"
-                  style={{ color: "var(--fg-muted)" }}
-                >
-                  {u.sign || "点击进入主页"}
-                </div>
-              </div>
-            </button>
-          ))}
+              </button>
+            ))}
+          </div>
+          {myFolHasMore && (
+            <div className="flex justify-center">
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    const next = myFolPage + 1;
+                    const list = await api.getFollowings(next);
+                    setMyFollowings((prev) => {
+                      const seen = new Set(prev.map((x) => x.mid));
+                      return [...prev, ...list.filter((x) => !seen.has(x.mid))];
+                    });
+                    setMyFolPage(next);
+                    setMyFolHasMore(list.length >= 40);
+                  } catch (e) {
+                    toast.error(String(e));
+                  }
+                }}
+                className="lg-surface h-9 px-5 rounded-full text-[12.5px] font-medium pressable"
+              >
+                加载更多关注
+              </button>
+            </div>
+          )}
         </div>
       )}
 
@@ -873,6 +958,9 @@ export function UpSpaceView({
         <DynamicFeedView
           hostMid={mid}
           refreshToken={refreshToken}
+          hideDynamicAds={hideDynamicAds}
+          blockedUpMids={blockedUpMids}
+          blockedKeywords={blockedKeywords}
           onPlayVideo={onPlayVideo}
           onOpenBangumi={onOpenBangumi}
           onOpenLive={onOpenLive}
@@ -888,6 +976,8 @@ export function UpSpaceView({
           videos={videos}
           loading={loading}
           error={error}
+          gridCols={gridCols}
+          hoverVideoPreview={hoverVideoPreview}
           onPlayVideo={onPlayVideo}
           onToggleWatchLater={onToggleWatchLater}
           onQueueAudio={onQueueAudio}

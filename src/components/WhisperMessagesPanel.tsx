@@ -54,14 +54,19 @@ export function WhisperMessagesPanel() {
     setLoadingMsgs(true);
     try {
       const list = await api.getWhisperMessages(sess.talker_id, sess.session_type);
+      if (activeIdRef.current !== sess.talker_id) return;
       setMessages(list);
       window.setTimeout(() => {
         bottomRef.current?.scrollIntoView({ behavior: "smooth" });
       }, 60);
     } catch (e) {
-      toast.error(`加载聊天记录失败: ${String(e)}`);
+      if (activeIdRef.current === sess.talker_id) {
+        toast.error(`加载聊天记录失败: ${String(e)}`);
+      }
     } finally {
-      setLoadingMsgs(false);
+      if (activeIdRef.current === sess.talker_id) {
+        setLoadingMsgs(false);
+      }
     }
   }, []);
 
@@ -171,7 +176,12 @@ export function WhisperMessagesPanel() {
               ) : (
                 <div
                   className="w-8 h-8 rounded-full flex items-center justify-center text-[11px] font-bold shrink-0"
-                  style={{ background: "var(--surface)" }}
+                  style={{
+                    background: isCur
+                      ? "rgba(128, 128, 128, 0.25)"
+                      : "var(--surface)",
+                    color: isCur ? "var(--surface-active-fg)" : "var(--fg)",
+                  }}
                 >
                   {s.uname.slice(0, 1)}
                 </div>
@@ -192,7 +202,10 @@ export function WhisperMessagesPanel() {
                 </div>
                 <div
                   className="text-[10.5px] truncate"
-                  style={{ color: "var(--fg-muted)" }}
+                  style={{
+                    color: isCur ? "var(--surface-active-fg)" : "var(--fg-muted)",
+                    opacity: isCur ? 0.72 : 1,
+                  }}
                 >
                   {s.last_msg}
                 </div>

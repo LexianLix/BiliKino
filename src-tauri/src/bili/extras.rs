@@ -351,7 +351,7 @@ impl BiliClient {
 
         emit_prog("解析高速官方源…", 4, "caching", "");
         let qn = if requested_qn == 0 { 80 } else { requested_qn };
-        let dash_json = self
+        let ugc_json = self
             .get_wbi_json(
                 "https://api.bilibili.com/x/player/wbi/playurl",
                 vec![
@@ -363,14 +363,34 @@ impl BiliClient {
                     ("fourk".into(), "1".into()),
                 ],
             )
-            .await
-            .inspect_err(|e| emit_prog("解析失败", 0, "error", e))?;
+            .await;
+
+        let dash_json = match ugc_json {
+            Ok(j) if j["data"]["dash"]["video"].as_array().map(|a| !a.is_empty()).unwrap_or(false) => j,
+            other => {
+                // Fallback to PGC playurl for Bangumi episodes where UGC playurl returns empty/trial
+                let pgc_url = format!(
+                    "https://api.bilibili.com/pgc/player/web/playurl?cid={}&qn={}&fnval=4048&fnver=0&fourk=1",
+                    cid, qn
+                );
+                match self.get_json(&pgc_url).await {
+                    Ok(pj) if pj["result"]["dash"]["video"].as_array().map(|a| !a.is_empty()).unwrap_or(false) => {
+                        serde_json::json!({ "data": pj["result"] })
+                    }
+                    _ => other.inspect_err(|e| emit_prog("解析失败", 0, "error", e))?,
+                }
+            }
+        };
 
         let data = &dash_json["data"];
         let block_pcdn = self.store.lock().await.state.prefs.block_pcdn;
         let actual_qn = data["quality"].as_u64().unwrap_or(qn);
 
-        let safe_id = sanitize_filename(bvid);
+        let safe_id = if cid > 0 {
+            format!("{}_{}", sanitize_filename(bvid), cid)
+        } else {
+            sanitize_filename(bvid)
+        };
         let item_dir = StateStore::offline_cache_dir().join(&safe_id);
         std::fs::create_dir_all(&item_dir).map_err(|e| format!("无法创建缓存目录: {}", e))?;
 
@@ -596,16 +616,27 @@ impl BiliClient {
             .collect()
     }
 
-    pub async fn delete_offline_cache(&self, bvid: &str) -> Result<(), String> {
-        let _ = self.store.lock().await.remove_offline_cache(bvid);
-        let dir = StateStore::offline_cache_dir().join(sanitize_filename(bvid));
-        if dir.exists() {
-            let _ = std::fs::remove_dir_all(dir);
+    pub async fn delete_offline_cache(&self, bvid: &str, cid: Option<u64>) -> Result<(), String> {
+        let removed = self.store.lock().await.remove_offline_cache(bvid, cid);
+        if let Some(it) = removed {
+            if let Some(folder) = it.video_file.split('/').next() {
+                if !folder.is_empty() {
+                    let dir = StateStore::offline_cache_dir().join(folder);
+                    if dir.exists() {
+                        let _ = std::fs::remove_dir_all(dir);
+                    }
+                }
+            }
+        } else {
+            let legacy_dir = StateStore::offline_cache_dir().join(sanitize_filename(bvid));
+            if legacy_dir.exists() {
+                let _ = std::fs::remove_dir_all(legacy_dir);
+            }
         }
         Ok(())
     }
 
-    pub async fn mux_offline_cache(&self, bvid: &str) -> Result<OfflineCacheView, String> {
+    pub async fn mux_offline_cache(&self, bvid: &str, cid: Option<u64>) -> Result<OfflineCacheView, String> {
         let ffmpeg = detect_ffmpeg_path()
             .ok_or_else(|| "未在本机 PATH 或应用目录检测到 FFmpeg，请先安装 FFmpeg。".to_string())?;
         let item = self
@@ -615,7 +646,7 @@ impl BiliClient {
             .state
             .offline_caches
             .iter()
-            .find(|c| c.bvid == bvid)
+            .find(|c| c.bvid == bvid && cid.map(|id| id == 0 || c.cid == id).unwrap_or(true))
             .cloned()
             .ok_or_else(|| "未找到该离线缓存".to_string())?;
         if item.muxed_mp4 {
@@ -624,7 +655,13 @@ impl BiliClient {
         let root = StateStore::offline_cache_dir();
         let v_path = root.join(&item.video_file);
         let a_path = root.join(&item.audio_file);
-        let safe_id = sanitize_filename(bvid);
+        let safe_id = item
+            .video_file
+            .split('/')
+            .next()
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| sanitize_filename(bvid));
         let mp4_path = root.join(&safe_id).join("video.mp4");
         let ff_c = ffmpeg.clone();
         let vp_c = v_path.clone();
@@ -646,7 +683,7 @@ impl BiliClient {
         Ok(self.offline_view_from(updated))
     }
 
-    pub async fn get_offline_play_bundle(&self, bvid: &str) -> Result<OfflinePlayBundle, String> {
+    pub async fn get_offline_play_bundle(&self, bvid: &str, cid: Option<u64>) -> Result<OfflinePlayBundle, String> {
         let item = self
             .store
             .lock()
@@ -654,7 +691,7 @@ impl BiliClient {
             .state
             .offline_caches
             .iter()
-            .find(|c| c.bvid == bvid)
+            .find(|c| c.bvid == bvid && cid.map(|id| id == 0 || c.cid == id).unwrap_or(true))
             .cloned()
             .ok_or_else(|| "未找到该离线缓存".to_string())?;
         let root = StateStore::offline_cache_dir();
@@ -768,8 +805,19 @@ impl BiliClient {
             }
         }
 
-        // 2. Check latest video upload (cap at 6 UPs per tick to stay super polite on rate limits)
-        for up in watched.iter().filter(|u| u.notify_video).take(6) {
+        // 2. Check latest video uploads round-robin (6 UPs per tick, rotating across all up to 50 UPs!)
+        static VIDEO_POLL_CURSOR: std::sync::atomic::AtomicUsize =
+            std::sync::atomic::AtomicUsize::new(0);
+        let video_ups: Vec<&SpecialCareUp> = watched.iter().filter(|u| u.notify_video).collect();
+        let batch_size = video_ups.len().min(6);
+        let start = if video_ups.is_empty() {
+            0
+        } else {
+            VIDEO_POLL_CURSOR.fetch_add(batch_size, std::sync::atomic::Ordering::Relaxed)
+                % video_ups.len()
+        };
+        for offset in 0..batch_size {
+            let up = video_ups[(start + offset) % video_ups.len()];
             if let Ok(space) = self.fetch_up_space(up.mid, 1, "pubdate", "").await {
                 if let Some(latest) = space.videos.first() {
                     let mut st = self.store.lock().await;

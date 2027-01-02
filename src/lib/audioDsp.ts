@@ -217,6 +217,12 @@ export class CinemaAudioDsp {
     }
   }
 
+  resume() {
+    if (this.ctx && this.ctx.state === "suspended") {
+      this.ctx.resume().catch(() => {});
+    }
+  }
+
   dispose() {
     try {
       this.source?.disconnect();

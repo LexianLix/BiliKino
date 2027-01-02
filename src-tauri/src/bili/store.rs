@@ -676,6 +676,9 @@ impl StateStore {
     }
 
     pub fn save_episode_resume(&mut self, key: String, item: EpisodeResume) {
+        if self.state.prefs.ghost_mode {
+            return;
+        }
         self.state.episode_resume.insert(key, item);
         if self.state.episode_resume.len() > 400 {
             let mut entries: Vec<(String, u64)> = self
@@ -852,13 +855,18 @@ impl StateStore {
     }
 
     pub fn upsert_offline_cache(&mut self, item: OfflineCacheItem) {
-        self.state.offline_caches.retain(|c| c.bvid != item.bvid);
+        self.state
+            .offline_caches
+            .retain(|c| !(c.bvid == item.bvid && (c.cid == item.cid || item.cid == 0 || c.cid == 0)));
         self.state.offline_caches.insert(0, item);
         self.save();
     }
 
-    pub fn remove_offline_cache(&mut self, bvid: &str) -> Option<OfflineCacheItem> {
-        if let Some(pos) = self.state.offline_caches.iter().position(|c| c.bvid == bvid) {
+    pub fn remove_offline_cache(&mut self, bvid: &str, cid: Option<u64>) -> Option<OfflineCacheItem> {
+        let pos = self.state.offline_caches.iter().position(|c| {
+            c.bvid == bvid && cid.map(|id| id == 0 || c.cid == id).unwrap_or(true)
+        });
+        if let Some(pos) = pos {
             let removed = self.state.offline_caches.remove(pos);
             self.save();
             Some(removed)
@@ -932,6 +940,13 @@ impl StateStore {
     pub fn record_sponsor_saved(&mut self, seconds: u64) -> (u64, u64) {
         self.state.sponsor_saved_seconds = self.state.sponsor_saved_seconds.saturating_add(seconds);
         self.state.sponsor_skipped_count = self.state.sponsor_skipped_count.saturating_add(1);
+        self.save();
+        (self.state.sponsor_saved_seconds, self.state.sponsor_skipped_count)
+    }
+
+    pub fn revert_sponsor_saved(&mut self, seconds: u64) -> (u64, u64) {
+        self.state.sponsor_saved_seconds = self.state.sponsor_saved_seconds.saturating_sub(seconds);
+        self.state.sponsor_skipped_count = self.state.sponsor_skipped_count.saturating_sub(1);
         self.save();
         (self.state.sponsor_saved_seconds, self.state.sponsor_skipped_count)
     }

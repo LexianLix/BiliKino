@@ -87,6 +87,7 @@ export function LiveView({
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const sentinelRef = useRef<HTMLDivElement | null>(null);
+  const reqIdRef = useRef(0);
 
   const load = useCallback(
     async (
@@ -95,6 +96,7 @@ export function LiveView({
       targetArea = areaId,
       targetSort = sortType,
     ) => {
+      const reqId = ++reqIdRef.current;
       if (append) setLoadingMore(true);
       else {
         setLoading(true);
@@ -102,13 +104,12 @@ export function LiveView({
       }
       try {
         const res = await api.getLiveRooms(pn, targetArea, targetSort);
+        if (reqId !== reqIdRef.current) return;
         setBundle((prev) => {
           if (!append || !prev) {
             return {
               following:
-                res.following.length > 0
-                  ? res.following
-                  : prev?.following || [],
+                targetArea === 0 ? res.following : prev?.following || [],
               popular: res.popular,
             };
           }
@@ -122,11 +123,14 @@ export function LiveView({
         setPage(pn);
         setHasMore(res.popular.length >= 10);
       } catch (e) {
+        if (reqId !== reqIdRef.current) return;
         if (!append) setError(String(e));
         setHasMore(false);
       } finally {
-        setLoading(false);
-        setLoadingMore(false);
+        if (reqId === reqIdRef.current) {
+          setLoading(false);
+          setLoadingMore(false);
+        }
       }
     },
     [areaId, sortType],
@@ -520,6 +524,9 @@ export function LiveTheaterOverlay({
   const [showStats, setShowStats] = useState(false);
   const [sleepMinutes, setSleepMinutes] = useState<number>(0);
   const [sleepLeftSec, setSleepLeftSec] = useState<number>(0);
+  const [sleepExpired, setSleepExpired] = useState(false);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
   const [livePopover, setLivePopover] = useState<
     "danmaku" | "quality" | "settings" | null
   >(null);
@@ -607,26 +614,34 @@ export function LiveTheaterOverlay({
     };
   }, []);
 
-  // Sleep timer countdown
+  // Sleep timer countdown (decoupled from onClose identity so re-renders never reset it)
   useEffect(() => {
     if (sleepMinutes <= 0) {
       setSleepLeftSec(0);
+      setSleepExpired(false);
       return;
     }
+    setSleepExpired(false);
     setSleepLeftSec(sleepMinutes * 60);
     const id = window.setInterval(() => {
       setSleepLeftSec((s) => {
         if (s <= 1) {
           window.clearInterval(id);
-          toast.info("助眠定时已到，已自动退出直播间");
-          onClose();
+          setSleepExpired(true);
           return 0;
         }
         return s - 1;
       });
     }, 1000);
     return () => window.clearInterval(id);
-  }, [sleepMinutes, onClose]);
+  }, [sleepMinutes]);
+
+  useEffect(() => {
+    if (!sleepExpired) return;
+    setSleepExpired(false);
+    toast.info("助眠定时已到，已自动退出直播间");
+    onCloseRef.current();
+  }, [sleepExpired]);
 
   // Live stream stats sampler when Stats overlay is enabled
   useEffect(() => {
@@ -686,17 +701,26 @@ export function LiveTheaterOverlay({
     };
   }, [room.room_id]);
 
+  const resolvedUid = room.uid || roomDetail?.uid || 0;
+  const resolvedTitle =
+    room.title && !room.title.startsWith("直播间 #")
+      ? room.title
+      : roomDetail?.title || room.title || `直播间 #${room.room_id}`;
+  const resolvedArea = room.area_name || roomDetail?.area_name || "";
+  const activeStreamUrl =
+    playInfo?.lines?.[selectedLineIdx]?.stream_url || playInfo?.stream_url || "";
+
   const handleToggleRecord = async () => {
     if (!recording) {
-      if (!playInfo?.stream_url) {
+      if (!activeStreamUrl) {
         toast.info("请等待直播画面加载完成后再开始录播");
         return;
       }
       try {
         await api.startLiveRecord(
           room.room_id,
-          room.title || room.uname || `直播间${room.room_id}`,
-          playInfo.stream_url,
+          resolvedTitle || room.uname || `直播间${room.room_id}`,
+          activeStreamUrl,
         );
         setRecording(true);
         setRecDuration(0);
@@ -728,12 +752,12 @@ export function LiveTheaterOverlay({
 
   const handleToggleReplayBuffer = async () => {
     if (!replayOn) {
-      if (!playInfo?.stream_url) {
+      if (!activeStreamUrl) {
         toast.info("直播流尚未就绪");
         return;
       }
       try {
-        await api.startLiveReplayBuffer(room.room_id, playInfo.stream_url);
+        await api.startLiveReplayBuffer(room.room_id, activeStreamUrl);
         setReplayOn(true);
         toast.success("⏱️ 已开启 30 秒时光回溯缓冲，精彩瞬间随时保存！");
       } catch (e) {
@@ -752,7 +776,7 @@ export function LiveTheaterOverlay({
     try {
       const res = await api.saveLiveReplayClip(
         room.room_id,
-        room.title || room.uname || `直播高光${room.room_id}`,
+        resolvedTitle || room.uname || `直播高光${room.room_id}`,
         true,
       );
       const mb = (res.size_bytes / (1024 * 1024)).toFixed(1);
@@ -783,16 +807,17 @@ export function LiveTheaterOverlay({
         if (typeof d.is_following === "boolean") {
           setFollowed(d.is_following || room.is_following);
         }
+        const uid = room.uid || d.uid || 0;
+        if (uid > 0) {
+          api
+            .getSpecialCareUps()
+            .then((list) => {
+              if (alive) setSpecialCare(list.some((u) => u.mid === uid));
+            })
+            .catch(() => {});
+        }
       })
       .catch(() => {});
-    if (room.uid > 0) {
-      api
-        .getSpecialCareUps()
-        .then((list) => {
-          if (alive) setSpecialCare(list.some((u) => u.mid === room.uid));
-        })
-        .catch(() => {});
-    }
     return () => {
       alive = false;
     };
@@ -867,8 +892,22 @@ export function LiveTheaterOverlay({
         } else {
           el.src = targetUrl;
           el.volume = muted ? 0 : volume;
-          el.play().catch(() => {});
-          setLoading(false);
+          el.onerror = () => {
+            if (alive) {
+              setErr("当前线路格式暂不支持内置解码，请点击右下角切换其他 HLS 线路");
+              setLoading(false);
+            }
+          };
+          el.play()
+            .then(() => {
+              if (alive) setLoading(false);
+            })
+            .catch(() => {
+              if (alive) {
+                setErr("该线路无法直接播放，请切换其他 HLS 线路或刷新重试");
+                setLoading(false);
+              }
+            });
         }
       } catch (e) {
         if (alive) {
@@ -991,7 +1030,13 @@ export function LiveTheaterOverlay({
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
-      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA"))
+      if (
+        (target &&
+          (target.tagName === "INPUT" ||
+            target.tagName === "TEXTAREA" ||
+            target.tagName === "SELECT")) ||
+        document.querySelector('[data-bilikino-modal="true"]')
+      )
         return;
       if (e.code === "Space") {
         e.preventDefault();
@@ -1039,9 +1084,9 @@ export function LiveTheaterOverlay({
   }, [isFullscreen, livePopover, togglePlay, toggleFullscreen, onClose, volume, muted, persistLiveVolume, onUpdatePrefs]);
 
   const handleToggleFollow = async () => {
-    if (!room.uid) return;
+    if (!resolvedUid) return;
     try {
-      const msg = await api.actionFollow(room.uid, !followed);
+      const msg = await api.actionFollow(resolvedUid, !followed);
       setFollowed(!followed);
       toast.success(msg);
     } catch (e) {
@@ -1077,9 +1122,9 @@ export function LiveTheaterOverlay({
       className={
         isFullscreen
           ? "fixed inset-0 z-50 bg-black overflow-hidden"
-          : "fixed inset-0 z-40 pt-[70px] overflow-y-auto kino-scroll"
+          : "fixed top-[66px] inset-x-0 bottom-0 z-20 overflow-y-auto kino-scroll"
       }
-      style={{ background: isFullscreen ? "#000000" : "var(--bg)" }}
+      style={{ background: isFullscreen ? "#000000" : "transparent" }}
     >
       <div
         className={
@@ -1100,7 +1145,9 @@ export function LiveTheaterOverlay({
               </button>
               {room.face && (
                 <button
-                  onClick={() => room.uid > 0 && onOpenUpSpace(room.uid, room.uname)}
+                  onClick={() =>
+                    resolvedUid > 0 && onOpenUpSpace(resolvedUid, room.uname)
+                  }
                   className="shrink-0 pressable"
                 >
                   <img
@@ -1118,16 +1165,14 @@ export function LiveTheaterOverlay({
                   >
                     LIVE
                   </span>
-                  <span className="truncate">
-                    {room.title || `直播间 #${room.room_id}`}
-                  </span>
+                  <span className="truncate">{resolvedTitle}</span>
                 </div>
                 <div
                   className="text-[12px] flex items-center gap-2.5 tabular"
                   style={{ color: "var(--fg-secondary)" }}
                 >
                   <span>{room.uname || `房间 ${room.room_id}`}</span>
-                  {room.area_name && <span>· {room.area_name}</span>}
+                  {resolvedArea && <span>· {resolvedArea}</span>}
                   <span>· {watchedText}</span>
                 </div>
               </div>
@@ -1207,20 +1252,20 @@ export function LiveTheaterOverlay({
                 <ExternalLink size={13} style={{ color: "var(--brand)" }} />
                 <span>独立小窗</span>
               </button>
-              {room.uid > 0 && (
+              {resolvedUid > 0 && (
                 <button
                   onClick={async () => {
                     try {
                       const next = await api.toggleSpecialCareUp(
-                        room.uid,
-                        room.uname || `主播 ${room.uid}`,
+                        resolvedUid,
+                        room.uname || `主播 ${resolvedUid}`,
                         room.face || "",
                       );
                       setSpecialCare(next);
                       toast.success(
                         next
-                          ? `已开启「${room.uname}」开播桌面推送`
-                          : `已取消特别关心「${room.uname}」`,
+                          ? `已开启「${room.uname || resolvedTitle}」开播桌面推送`
+                          : `已取消特别关心「${room.uname || resolvedTitle}」`,
                       );
                     } catch (e) {
                       toast.error(String(e));
@@ -1231,17 +1276,18 @@ export function LiveTheaterOverlay({
                       ? "已开启特别关心（点击取消）"
                       : "开启特别关心（开播时弹 Windows 桌面通知）"
                   }
-                  className={`w-9 h-9 rounded-full flex items-center justify-center pressable ${
-                    specialCare ? "lg-accent-btn" : "lg-surface"
-                  }`}
+                  className="lg-surface w-9 h-9 rounded-full flex items-center justify-center pressable"
                   style={{
-                    color: specialCare ? "var(--accent)" : "var(--fg-secondary)",
+                    background: specialCare
+                      ? "rgba(244, 63, 94, 0.16)"
+                      : undefined,
+                    color: specialCare ? "#f43f5e" : "var(--fg-secondary)",
                   }}
                 >
                   <BellRing size={14} fill={specialCare ? "currentColor" : "none"} />
                 </button>
               )}
-              {room.uid > 0 && (
+              {resolvedUid > 0 && (
                 <button
                   onClick={handleToggleFollow}
                   className={`h-9 px-4 rounded-full text-[12.5px] font-semibold flex items-center gap-1.5 pressable ${
@@ -1431,8 +1477,9 @@ export function LiveTheaterOverlay({
                       className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold pressable"
                       style={{
                         background: showOverlayDm
-                          ? "var(--brand)"
+                          ? "#ffffff"
                           : "rgba(255,255,255,0.16)",
+                        color: showOverlayDm ? "#0b0d12" : "#ffffff",
                       }}
                     >
                       {showOverlayDm ? "已开启" : "已关闭"}
@@ -1733,11 +1780,12 @@ export function LiveTheaterOverlay({
                     <span>直播间画面与音频设置</span>
                     <button
                       onClick={() => setAudioOnly((a) => !a)}
-                      className="px-2.5 py-0.5 rounded-full text-[11px] flex items-center gap-1 pressable"
+                      className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold flex items-center gap-1 pressable"
                       style={{
                         background: audioOnly
-                          ? "var(--brand)"
+                          ? "#ffffff"
                           : "rgba(255,255,255,0.14)",
+                        color: audioOnly ? "#0b0d12" : "#ffffff",
                       }}
                     >
                       <Headphones size={11} />
@@ -2090,7 +2138,11 @@ export function LiveTheaterOverlay({
                 <div className="flex items-center gap-2 shrink-0">
                   <button
                     type="button"
-                    onClick={() => setPureChat((p) => !p)}
+                    onClick={() => {
+                      const next = !pureChat;
+                      setPureChat(next);
+                      onUpdatePrefs?.({ live_hide_gifts: next });
+                    }}
                     title="屏蔽礼物刷屏，只看观众纯聊天"
                     className={`h-6.5 px-2.5 rounded-full text-[11px] font-medium flex items-center gap-1 pressable ${
                       pureChat ? "lg-accent-btn" : "lg-surface"

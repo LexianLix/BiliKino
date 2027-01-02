@@ -1032,8 +1032,13 @@ export const api = {
     }),
   actionLikeDynamic: (dynId: string, like: boolean) =>
     invoke<string>("action_like_dynamic", { dynId, like }),
-  getCommentsGeneric: (oid: number, rtype: number, page = 1, mode = 3) =>
-    invoke<CommentItem[]>("get_comments_generic", { oid, rtype, page, mode }),
+  getCommentsGeneric: (oid: string | number, rtype: number, page = 1, mode = 3) =>
+    invoke<CommentItem[]>("get_comments_generic", {
+      oid: String(oid),
+      rtype,
+      page,
+      mode,
+    }),
   getBookmarks: () => invoke<VideoBookmark[]>("get_bookmarks"),
   addBookmark: (bookmark: VideoBookmark) =>
     invoke<void>("add_bookmark", { bookmark }),
@@ -1057,16 +1062,26 @@ export const api = {
     invoke<VideoCard[]>("get_partition_feed", { rid, page }),
   getOnlineCount: (bvid: string, cid: number) =>
     invoke<string>("get_online_count", { bvid, cid }),
-  postCommentGeneric: (oid: number, rtype: number, message: string) =>
-    invoke<string>("post_comment_generic", { oid, rtype, message }),
-  deleteComment: (oid: number, rtype: number, rpid: number) =>
-    invoke<string>("delete_comment", { oid, rtype, rpid }),
+  postCommentGeneric: (oid: string | number, rtype: number, message: string) =>
+    invoke<string>("post_comment_generic", {
+      oid: String(oid),
+      rtype,
+      message,
+    }),
+  deleteComment: (oid: string | number, rtype: number, rpid: number) =>
+    invoke<string>("delete_comment", { oid: String(oid), rtype, rpid }),
   actionLikeCommentGeneric: (
-    oid: number,
+    oid: string | number,
     rtype: number,
     rpid: number,
     like: boolean,
-  ) => invoke<string>("action_like_comment_generic", { oid, rtype, rpid, like }),
+  ) =>
+    invoke<string>("action_like_comment_generic", {
+      oid: String(oid),
+      rtype,
+      rpid,
+      like,
+    }),
   createFavFolder: (title: string, intro = "", privacy = 0) =>
     invoke<FavFolder>("create_fav_folder", { title, intro, privacy }),
   clearWatchedWatchLater: () => invoke<string>("clear_watched_watch_later"),
@@ -1264,12 +1279,15 @@ export const api = {
     qn: number;
   }) => invoke<OfflineCacheView>("cache_video_offline", params),
   listOfflineCaches: () => invoke<OfflineCacheView[]>("list_offline_caches"),
-  deleteOfflineCache: (bvid: string) =>
-    invoke<void>("delete_offline_cache", { bvid }),
-  muxOfflineCache: (bvid: string) =>
-    invoke<OfflineCacheView>("mux_offline_cache", { bvid }),
-  getOfflinePlayBundle: (bvid: string) =>
-    invoke<OfflinePlayBundle>("get_offline_play_bundle", { bvid }),
+  deleteOfflineCache: (bvid: string, cid?: number) =>
+    invoke<void>("delete_offline_cache", { bvid, cid: cid ?? null }),
+  muxOfflineCache: (bvid: string, cid?: number) =>
+    invoke<OfflineCacheView>("mux_offline_cache", { bvid, cid: cid ?? null }),
+  getOfflinePlayBundle: (bvid: string, cid?: number) =>
+    invoke<OfflinePlayBundle>("get_offline_play_bundle", {
+      bvid,
+      cid: cid ?? null,
+    }),
   checkFfmpegAvailable: () => invoke<boolean>("check_ffmpeg_available"),
   openOfflineCacheFolder: () => invoke<void>("open_offline_cache_folder"),
   getSpecialCareUps: () => invoke<SpecialCareUp[]>("get_special_care_ups"),
@@ -1316,12 +1334,14 @@ export const api = {
     targetId: string,
     title: string,
     initialTime?: number,
+    cid?: number,
   ) =>
     invoke<string>("open_popout_window", {
       kind,
       targetId,
       title,
       initialTime: initialTime ?? null,
+      cid: cid ?? null,
     }),
   // v1.2.0 Flagship APIs
   getDanmakuHistoryDates: (cid: number, month: string) =>
@@ -1447,6 +1467,8 @@ export const api = {
     invoke<string>("export_fav_snapshots", { format }),
   recordSponsorSaved: (seconds: number) =>
     invoke<SponsorStats>("record_sponsor_saved", { seconds }),
+  revertSponsorSaved: (seconds: number) =>
+    invoke<SponsorStats>("revert_sponsor_saved", { seconds }),
   getSponsorStats: () => invoke<SponsorStats>("get_sponsor_stats"),
   exportDiagnosticReport: () => invoke<string>("export_diagnostic_report"),
 };

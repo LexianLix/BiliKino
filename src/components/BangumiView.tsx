@@ -71,6 +71,9 @@ export function BangumiView({
   const [days, setDays] = useState<BangumiDay[]>([]);
   const [selectedDayIdx, setSelectedDayIdx] = useState<number>(0);
   const [mine, setMine] = useState<BangumiTimelineItem[]>([]);
+  const [minePage, setMinePage] = useState(1);
+  const [mineHasMore, setMineHasMore] = useState(false);
+  const [mineLoadingMore, setMineLoadingMore] = useState(false);
 
   // Multi-filter Bangumi Index state
   const [idxType, setIdxType] = useState(1);
@@ -87,9 +90,11 @@ export function BangumiView({
   const [openingId, setOpeningId] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const sentinelRef = useRef<HTMLDivElement | null>(null);
+  const idxReqIdRef = useRef(0);
 
   const loadIndex = useCallback(
     async (page = 1, append = false) => {
+      const reqId = ++idxReqIdRef.current;
       if (append) setIdxLoadingMore(true);
       else {
         setLoading(true);
@@ -104,6 +109,7 @@ export function BangumiView({
           idxYear,
           page,
         );
+        if (reqId !== idxReqIdRef.current) return;
         setIdxItems((prev) => {
           if (!append) return list;
           const seen = new Set(prev.map((x) => x.season_id));
@@ -112,15 +118,38 @@ export function BangumiView({
         setIdxPage(page);
         setIdxHasMore(more);
       } catch (e) {
+        if (reqId !== idxReqIdRef.current) return;
         if (!append) setError(String(e));
         setIdxHasMore(false);
       } finally {
-        setLoading(false);
-        setIdxLoadingMore(false);
+        if (reqId === idxReqIdRef.current) {
+          setLoading(false);
+          setIdxLoadingMore(false);
+        }
       }
     },
     [idxType, idxOrder, idxArea, idxFinish, idxYear],
   );
+
+  const loadMoreMine = useCallback(async () => {
+    if (mineLoadingMore || !mineHasMore) return;
+    setMineLoadingMore(true);
+    try {
+      const nextPage = minePage + 1;
+      const list = await api.getMyBangumi(nextPage);
+      setMine((prev) => {
+        const seen = new Set(prev.map((x) => x.season_id));
+        return [...prev, ...list.filter((x) => !seen.has(x.season_id))];
+      });
+      setMinePage(nextPage);
+      setMineHasMore(list.length >= 15);
+    } catch (e) {
+      toast.error(String(e));
+      setMineHasMore(false);
+    } finally {
+      setMineLoadingMore(false);
+    }
+  }, [minePage, mineHasMore, mineLoadingMore]);
 
   useEffect(() => {
     if (sub === "index") {
@@ -137,6 +166,8 @@ export function BangumiView({
           const list = await api.getMyBangumi(1);
           if (!alive) return;
           setMine(list);
+          setMinePage(1);
+          setMineHasMore(list.length >= 15);
         } else {
           const timeline = await api.getBangumiTimeline(
             sub === "guochuang" ? 4 : 1,
@@ -455,6 +486,22 @@ export function BangumiView({
         </div>
       ) : (
         <>
+          {error && error !== "NOT_LOGGED_IN" && (
+            <div
+              className="lg-surface rounded-[16px] px-4 py-2.5 text-[12px] flex items-center justify-between gap-2"
+              style={{ color: "var(--fg-secondary)" }}
+            >
+              <span>刷新遇到网络波动：{error}</span>
+              <button
+                type="button"
+                onClick={() => (sub === "index" ? loadIndex(1, false) : setSub(sub))}
+                className="font-semibold hover:underline shrink-0"
+                style={{ color: "var(--brand)" }}
+              >
+                重试
+              </button>
+            </div>
+          )}
           {/* Apple TV / Netflix Cinematic Spotlight Hero Banner on Bangumi Schedule */}
           {(sub === "anime" || sub === "guochuang") && activeItems[0] && (
             <div
@@ -622,6 +669,22 @@ export function BangumiView({
               );
             })}
           </div>
+
+          {sub === "mine" && mineHasMore && (
+            <div className="flex justify-center pt-2">
+              <button
+                type="button"
+                disabled={mineLoadingMore}
+                onClick={loadMoreMine}
+                className="lg-surface h-9 px-5 rounded-full text-[12.5px] font-medium flex items-center gap-1.5 pressable disabled:opacity-50"
+              >
+                {mineLoadingMore && (
+                  <RotateCw size={13} className="animate-spin" />
+                )}
+                <span>{mineLoadingMore ? "加载中…" : "加载更多追番"}</span>
+              </button>
+            </div>
+          )}
 
           {sub === "index" && idxHasMore && (
             <div

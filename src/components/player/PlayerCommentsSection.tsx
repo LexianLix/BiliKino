@@ -38,6 +38,7 @@ interface PlayerCommentsSectionProps {
   sendingComment: boolean;
   likedComments: Set<number>;
   expandedReplies: Record<number, CommentItem[]>;
+  subRepliesHasMore?: Record<number, boolean>;
   replyingTo: { root: number; parent: number; uname: string } | null;
   replyText: string;
   commentSentinelRef: React.RefObject<HTMLDivElement | null>;
@@ -57,7 +58,7 @@ interface PlayerCommentsSectionProps {
   ) => void;
   onSetReplyText: React.Dispatch<React.SetStateAction<string>>;
   onSendReply: (e: React.FormEvent) => void;
-  onExpandSubReplies: (rpid: number) => void;
+  onExpandSubReplies: (rpid: number, loadMore?: boolean) => void;
   onJumpTime: (sec: number, label: string) => void;
   onOpenUpSpace: (mid: number, fallbackName?: string) => void;
   onOpenLightbox: (images: string[], index: number) => void;
@@ -77,6 +78,7 @@ export const PlayerCommentsSection = memo(function PlayerCommentsSection({
   sendingComment,
   likedComments,
   expandedReplies,
+  subRepliesHasMore = {},
   replyingTo,
   replyText,
   commentSentinelRef,
@@ -244,7 +246,7 @@ export const PlayerCommentsSection = memo(function PlayerCommentsSection({
                   active ? "lg-accent-btn" : "lg-surface"
                 }`}
                 style={{
-                  color: active ? "var(--brand-ink)" : "var(--fg-muted)",
+                  color: active ? "var(--surface-active-fg)" : "var(--fg-muted)",
                 }}
               >
                 {preset}
@@ -258,7 +260,9 @@ export const PlayerCommentsSection = memo(function PlayerCommentsSection({
               commentUpOnly ? "lg-accent-btn" : "lg-surface"
             }`}
             style={{
-              color: commentUpOnly ? "var(--brand-ink)" : "var(--fg-secondary)",
+              color: commentUpOnly
+                ? "var(--surface-active-fg)"
+                : "var(--fg-secondary)",
             }}
           >
             只看 UP 主
@@ -344,7 +348,17 @@ export const PlayerCommentsSection = memo(function PlayerCommentsSection({
       {/* Comments List */}
       <div className="space-y-4">
         {visibleComments.map((c) => {
-          const subList = expandedReplies[c.rpid] ?? c.sub_replies;
+          const rawSubList = expandedReplies[c.rpid] ?? c.sub_replies;
+          const subList =
+            blockedCommentTerms.length > 0
+              ? rawSubList.filter((sr) => {
+                  if ((selfMid && sr.mid === selfMid) || sr.is_up_owner) {
+                    return true;
+                  }
+                  const lower = sr.message.toLowerCase();
+                  return !blockedCommentTerms.some((t) => lower.includes(t));
+                })
+              : rawSubList;
           const isLiked = likedComments.has(c.rpid);
           return (
             <div
@@ -381,8 +395,11 @@ export const PlayerCommentsSection = memo(function PlayerCommentsSection({
                   </button>
                   {c.is_up_owner && (
                     <span
-                      className="px-1.5 py-0.2 rounded text-[10px] font-bold text-white"
-                      style={{ background: "var(--brand)" }}
+                      className="px-1.5 py-0.5 rounded text-[10px] font-bold"
+                      style={{
+                        background: "var(--surface-active)",
+                        color: "var(--surface-active-fg)",
+                      }}
                     >
                       UP 主
                     </span>
@@ -565,8 +582,7 @@ export const PlayerCommentsSection = memo(function PlayerCommentsSection({
                       </div>
                       <button
                         type="submit"
-                        className="h-8.5 px-3.5 rounded-full text-[12px] font-semibold text-white pressable"
-                        style={{ background: "var(--brand)" }}
+                        className="lg-accent-btn h-8.5 px-3.5 rounded-full text-[12px] font-semibold pressable"
                       >
                         发送
                       </button>
@@ -626,15 +642,18 @@ export const PlayerCommentsSection = memo(function PlayerCommentsSection({
                             </button>
                             {sr.is_up_owner && (
                               <span
-                                className="px-1 py-0.2 rounded text-[9.5px] font-bold text-white"
-                                style={{ background: "var(--brand)" }}
+                                className="px-1 py-0.5 rounded text-[9.5px] font-bold"
+                                style={{
+                                  background: "var(--surface-active)",
+                                  color: "var(--surface-active-fg)",
+                                }}
                               >
                                 UP
                               </span>
                             )}
                             {replyTargetName && (
                               <span
-                                className="px-1.5 py-0.2 rounded-full text-[10.5px] font-medium"
+                                className="px-1.5 py-0.5 rounded-full text-[10.5px] font-medium"
                                 style={{
                                   background: "var(--brand-soft)",
                                   color: "var(--brand-ink)",
@@ -665,15 +684,24 @@ export const PlayerCommentsSection = memo(function PlayerCommentsSection({
                                 回复
                               </button>
                               {selfMid && sr.mid === selfMid && (
-                                <button
-                                  type="button"
-                                  disabled={checkingRpid === sr.rpid}
-                                  onClick={() => handleCheckVisibility(sr.rpid, c.rpid)}
-                                  title="检测此条楼中楼是否全网可见"
-                                  className="hover:text-[var(--brand)]"
-                                >
-                                  {checkingRpid === sr.rpid ? "检测中…" : "自检"}
-                                </button>
+                                <>
+                                  <button
+                                    type="button"
+                                    disabled={checkingRpid === sr.rpid}
+                                    onClick={() => handleCheckVisibility(sr.rpid, c.rpid)}
+                                    title="检测此条楼中楼是否全网可见"
+                                    className="hover:text-[var(--brand)]"
+                                  >
+                                    {checkingRpid === sr.rpid ? "检测中…" : "自检"}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => onDeleteOwnComment(sr.rpid)}
+                                    className="hover:text-rose-500"
+                                  >
+                                    删除
+                                  </button>
+                                </>
                               )}
                             </div>
                           </div>
@@ -696,16 +724,23 @@ export const PlayerCommentsSection = memo(function PlayerCommentsSection({
                                       background: "rgba(16, 185, 129, 0.14)",
                                       color: "#10b981",
                                     }
-                                  : {
-                                      background: "rgba(244, 63, 94, 0.15)",
-                                      color: "#f43f5e",
-                                    }
+                                  : srVis.status === "shadow_hidden"
+                                    ? {
+                                        background: "rgba(244, 63, 94, 0.15)",
+                                        color: "#f43f5e",
+                                      }
+                                    : {
+                                        background: "rgba(245, 158, 11, 0.15)",
+                                        color: "#f59e0b",
+                                      }
                               }
                             >
                               {srVis.status === "visible" ? (
                                 <CheckCircle2 size={10.5} />
-                              ) : (
+                              ) : srVis.status === "shadow_hidden" ? (
                                 <AlertTriangle size={10.5} />
+                              ) : (
+                                <HelpCircle size={10.5} />
                               )}
                               <span>{srVis.detail}</span>
                             </div>
@@ -717,11 +752,24 @@ export const PlayerCommentsSection = memo(function PlayerCommentsSection({
                       c.replies_count > c.sub_replies.length && (
                         <button
                           type="button"
-                          onClick={() => onExpandSubReplies(c.rpid)}
+                          onClick={() => onExpandSubReplies(c.rpid, false)}
                           className="text-[11.5px] font-medium pt-0.5 pl-1"
                           style={{ color: "var(--brand)" }}
                         >
                           展开全部 {c.replies_count} 条楼中楼 ▾
+                        </button>
+                      )}
+                    {expandedReplies[c.rpid] &&
+                      subRepliesHasMore[c.rpid] &&
+                      expandedReplies[c.rpid].length < c.replies_count && (
+                        <button
+                          type="button"
+                          onClick={() => onExpandSubReplies(c.rpid, true)}
+                          className="text-[11.5px] font-medium pt-0.5 pl-1"
+                          style={{ color: "var(--brand)" }}
+                        >
+                          加载更多楼中楼（已显示 {expandedReplies[c.rpid].length} /{" "}
+                          {c.replies_count}）▾
                         </button>
                       )}
                   </div>

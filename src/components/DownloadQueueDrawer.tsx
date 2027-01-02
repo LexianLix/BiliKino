@@ -1,4 +1,4 @@
-import { memo } from "react";
+import { memo, useEffect } from "react";
 import {
   CheckCircle2,
   FolderOpen,
@@ -51,6 +51,19 @@ export const DownloadQueueDrawer = memo(function DownloadQueueDrawer({
   onClearDone,
   onOpenOfflineLibrary,
 }: DownloadQueueDrawerProps) {
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [open, onClose]);
+
   if (!open) return null;
 
   const activeCount = tasks.filter(
@@ -60,13 +73,14 @@ export const DownloadQueueDrawer = memo(function DownloadQueueDrawer({
 
   return (
     <div
+      data-bilikino-modal="true"
       onClick={onClose}
       className="fixed inset-0 z-[115] flex justify-end p-4"
       style={{ background: "rgba(8, 12, 20, 0.25)" }}
     >
       <aside
         onClick={(e) => e.stopPropagation()}
-        className="lg-modal w-full max-w-[390px] h-full flex flex-col p-4 gap-3.5 shadow-2xl"
+        className="lg-modal rounded-[24px] w-full max-w-[390px] h-full flex flex-col p-4 gap-3.5 shadow-2xl"
       >
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
@@ -76,7 +90,7 @@ export const DownloadQueueDrawer = memo(function DownloadQueueDrawer({
               <span
                 className="px-2 py-0.5 rounded-full text-[11px] font-mono font-semibold"
                 style={{
-                  background: "rgba(0, 174, 236, 0.16)",
+                  background: "var(--brand-soft)",
                   color: "var(--brand)",
                 }}
               >
@@ -203,9 +217,14 @@ export const DownloadQueueDrawer = memo(function DownloadQueueDrawer({
                     )}
                     <button
                       type="button"
+                      disabled={t.status === "caching" || t.status === "muxing"}
                       onClick={() => onRemoveTask(t.id)}
-                      title="移除"
-                      className="w-7 h-7 rounded-full flex items-center justify-center hover:bg-[var(--surface-hover)] pressable"
+                      title={
+                        t.status === "caching" || t.status === "muxing"
+                          ? "正在缓存中，完成后可移除"
+                          : "移除"
+                      }
+                      className="w-7 h-7 rounded-full flex items-center justify-center hover:bg-[var(--surface-hover)] pressable disabled:opacity-30 disabled:pointer-events-none"
                       style={{ color: "var(--fg-muted)" }}
                     >
                       <Trash2 size={12.5} />
@@ -220,14 +239,13 @@ export const DownloadQueueDrawer = memo(function DownloadQueueDrawer({
                   <div className="flex items-center gap-2">
                     <div
                       className="flex-1 h-1.5 rounded-full overflow-hidden"
-                      style={{ background: "rgba(128, 128, 128, 0.2)" }}
+                      style={{ background: "var(--input-bg)" }}
                     >
                       <div
                         className="h-full rounded-full transition-all duration-300"
                         style={{
                           width: `${Math.max(t.status === "queued" ? 2 : 6, t.pct)}%`,
-                          background:
-                            "linear-gradient(90deg, var(--brand), #67e8f9)",
+                          background: "var(--brand)",
                         }}
                       />
                     </div>

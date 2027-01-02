@@ -52,23 +52,29 @@ export function ImageLightbox({
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
+        e.stopPropagation();
         onClose();
       } else if (e.key === "ArrowLeft" && images.length > 1) {
         e.preventDefault();
+        e.stopPropagation();
         onChangeIndex((safeIndex - 1 + images.length) % images.length);
       } else if (e.key === "ArrowRight" && images.length > 1) {
         e.preventDefault();
+        e.stopPropagation();
         onChangeIndex((safeIndex + 1) % images.length);
       } else if (e.key === "+" || e.key === "=") {
+        e.stopPropagation();
         setZoom((z) => Math.min(3, +(z + 0.25).toFixed(2)));
       } else if (e.key === "-") {
+        e.stopPropagation();
         setZoom((z) => Math.max(0.5, +(z - 0.25).toFixed(2)));
       } else if (e.key === "0") {
+        e.stopPropagation();
         setZoom(1);
       }
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
   }, [images.length, safeIndex, onChangeIndex, onClose]);
 
   if (!currentSrc) return null;
@@ -80,7 +86,10 @@ export function ImageLightbox({
 
   const content = (
     <div
-      onClick={onClose}
+      data-bilikino-modal="true"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
       className="fixed inset-0 z-[9999] flex flex-col select-none"
       style={{
         background: "rgba(9, 11, 16, 0.88)",
@@ -174,13 +183,12 @@ export function ImageLightbox({
         </div>
       </div>
 
-      {/* Scrollable / Centered Image Stage */}
+      {/* Scrollable / Centered Image Stage (m-auto avoids left-clipping when zoomed wide!) */}
       <div
-        className={`relative flex-1 w-full overflow-auto kino-scroll px-6 pb-8 pt-2 flex ${
-          isLongMode || zoom > 1.05
-            ? "items-start justify-center"
-            : "items-center justify-center"
-        }`}
+        onClick={(e) => {
+          if (e.target === e.currentTarget) onClose();
+        }}
+        className="relative flex-1 w-full overflow-auto kino-scroll px-6 pb-8 pt-2 flex"
       >
         {images.length > 1 && (
           <>
@@ -230,7 +238,9 @@ export function ImageLightbox({
               setIsLongMode(true);
             }
           }}
-          className="rounded-xl shadow-2xl transition-[width] duration-150"
+          className={`rounded-xl shadow-2xl shrink-0 transition-[width] duration-150 ${
+            isLongMode ? "mx-auto my-0" : "m-auto"
+          }`}
           style={
             isLongMode
               ? {
@@ -239,7 +249,7 @@ export function ImageLightbox({
                   height: "auto",
                   cursor: "default",
                 }
-              : zoom > 1.05
+              : Math.abs(zoom - 1) > 0.02
                 ? {
                     width: `${Math.round(
                       Math.min(
@@ -249,7 +259,7 @@ export function ImageLightbox({
                     )}px`,
                     maxWidth: "none",
                     height: "auto",
-                    cursor: "zoom-out",
+                    cursor: zoom > 1 ? "zoom-out" : "zoom-in",
                   }
                 : {
                     maxWidth: "88vw",

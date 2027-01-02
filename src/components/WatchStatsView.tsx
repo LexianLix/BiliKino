@@ -19,6 +19,7 @@ import {
 } from "../lib/api";
 
 interface WatchStatsViewProps {
+  refreshToken?: number;
   onOpenUpSpace: (mid: number, fallbackName?: string) => void;
 }
 
@@ -29,7 +30,10 @@ function formatHoursMin(mins: number): string {
   return m > 0 ? `${h} 小时 ${m} 分` : `${h} 小时`;
 }
 
-export function WatchStatsView({ onOpenUpSpace }: WatchStatsViewProps) {
+export function WatchStatsView({
+  refreshToken = 0,
+  onOpenUpSpace,
+}: WatchStatsViewProps) {
   const [data, setData] = useState<WatchAnalyticsSummary | null>(null);
   const [sponsorStats, setSponsorStats] = useState<SponsorStats>({
     total_saved_seconds: 0,
@@ -53,20 +57,22 @@ export function WatchStatsView({ onOpenUpSpace }: WatchStatsViewProps) {
 
   useEffect(() => {
     load();
-  }, [load]);
+  }, [load, refreshToken]);
 
-  const peakHour = useMemo(() => {
-    if (!data || data.hourly_minutes.length === 0) return 21;
-    let bestH = 0;
-    let bestV = -1;
+  const peakHour = useMemo<number | null>(() => {
+    if (!data || data.hourly_minutes.length === 0) return null;
+    let bestH = -1;
+    let bestV = 0;
     data.hourly_minutes.forEach((v, idx) => {
       if (v > bestV) {
         bestV = v;
         bestH = idx;
       }
     });
-    return bestH;
+    return bestH >= 0 ? bestH : null;
   }, [data]);
+  const peakHourLabel =
+    peakHour !== null ? `${String(peakHour).padStart(2, "0")}:00` : "—";
 
   const maxHourly = useMemo(
     () => Math.max(1, ...(data?.hourly_minutes ?? [1])),
@@ -150,8 +156,8 @@ export function WatchStatsView({ onOpenUpSpace }: WatchStatsViewProps) {
         ctx.fillText(st.label, cx + 22, 228);
 
         ctx.fillStyle = "#ffffff";
-        ctx.font = "700 26px 'Microsoft YaHei UI', sans-serif";
-        ctx.fillText(st.val, cx + 22, 274);
+        ctx.font = "700 24px 'Microsoft YaHei UI', sans-serif";
+        ctx.fillText(st.val, cx + 22, 274, 174);
       });
 
       // Top UPs box
@@ -169,11 +175,15 @@ export function WatchStatsView({ onOpenUpSpace }: WatchStatsViewProps) {
         ctx.font = "700 16px Consolas, monospace";
         ctx.fillText(`#${idx + 1}`, 108, y);
         ctx.fillStyle = "#ffffff";
-        ctx.font = "600 16px 'Microsoft YaHei UI', sans-serif";
-        ctx.fillText(up.name.slice(0, 14), 148, y);
+        ctx.font = "600 15px 'Microsoft YaHei UI', sans-serif";
+        const displayName = up.name.length > 11 ? `${up.name.slice(0, 11)}…` : up.name;
+        ctx.fillText(displayName, 148, y, 180);
+        ctx.save();
+        ctx.textAlign = "right";
         ctx.fillStyle = "rgba(235,240,250,0.68)";
-        ctx.font = "500 14px 'Microsoft YaHei UI', sans-serif";
-        ctx.fillText(`${formatHoursMin(up.minutes)} · ${up.count}条`, 352, y);
+        ctx.font = "500 13.5px 'Microsoft YaHei UI', sans-serif";
+        ctx.fillText(`${formatHoursMin(up.minutes)} · ${up.count}条`, 504, y, 160);
+        ctx.restore();
       });
 
       // Right Heatmap Summary
@@ -184,7 +194,7 @@ export function WatchStatsView({ onOpenUpSpace }: WatchStatsViewProps) {
       ctx.stroke();
       ctx.fillStyle = "#f4f7fc";
       ctx.font = "700 20px 'Microsoft YaHei UI', sans-serif";
-      ctx.fillText(`近 12 周观影热力 · 高峰 ${peakHour}:00`, 578, 372);
+      ctx.fillText(`近 12 周观影热力 · 高峰 ${peakHourLabel}`, 578, 372, 396);
 
       const cell = 24;
       const gap = 6;
@@ -249,7 +259,7 @@ export function WatchStatsView({ onOpenUpSpace }: WatchStatsViewProps) {
           <div
             className="w-10 h-10 rounded-[16px] flex items-center justify-center"
             style={{
-              background: "rgba(0, 174, 236, 0.14)",
+              background: "var(--brand-soft)",
               color: "var(--brand)",
             }}
           >
@@ -300,7 +310,7 @@ export function WatchStatsView({ onOpenUpSpace }: WatchStatsViewProps) {
             icon: Film,
             label: "已看视频数",
             value: `${data.total_videos} 部`,
-            sub: `最活跃时段 ${String(peakHour).padStart(2, "0")}:00`,
+            sub: `最活跃时段 ${peakHourLabel}`,
           },
           {
             icon: Flame,
@@ -363,20 +373,24 @@ export function WatchStatsView({ onOpenUpSpace }: WatchStatsViewProps) {
           >
             {data.heatmap.map((pt) => {
               const ratio = pt.minutes / maxHeat;
-              const bg =
+              const opacity =
                 pt.minutes === 0
-                  ? "rgba(128, 128, 128, 0.14)"
+                  ? 1
                   : ratio > 0.68
-                    ? "var(--brand)"
+                    ? 0.95
                     : ratio > 0.34
-                      ? "rgba(0, 174, 236, 0.58)"
-                      : "rgba(0, 174, 236, 0.28)";
+                      ? 0.58
+                      : 0.28;
               return (
                 <div
                   key={pt.date}
                   title={`${pt.date} · ${pt.minutes} 分钟 (${pt.count} 条)`}
                   className="aspect-square rounded-[6px] transition-transform hover:scale-125"
-                  style={{ background: bg }}
+                  style={{
+                    background:
+                      pt.minutes === 0 ? "var(--input-bg)" : "var(--brand)",
+                    opacity,
+                  }}
                 />
               );
             })}
@@ -387,38 +401,36 @@ export function WatchStatsView({ onOpenUpSpace }: WatchStatsViewProps) {
           <div className="flex items-center justify-between">
             <h3 className="text-[14px] font-bold">24 小时活跃时钟</h3>
             <span className="text-[11px]" style={{ color: "var(--fg-muted)" }}>
-              黄金时段：{String(peakHour).padStart(2, "0")}:00
+              黄金时段：{peakHourLabel}
             </span>
           </div>
-          <div className="h-[148px] flex items-end gap-1 pt-2">
+          <div className="h-[156px] flex items-end gap-1 pt-2">
             {data.hourly_minutes.map((m, hour) => {
               const pct = Math.max(m > 0 ? 10 : 4, Math.round((m / maxHourly) * 100));
+              const isPeak = peakHour !== null && hour === peakHour;
               return (
                 <div
                   key={hour}
                   title={`${String(hour).padStart(2, "0")}:00 - ${m} 分钟`}
                   className="flex-1 flex flex-col items-center gap-1 h-full justify-end group"
                 >
-                  <div
-                    className="w-full rounded-t-[6px] transition-all"
-                    style={{
-                      height: `${pct}%`,
-                      background:
-                        hour === peakHour
-                          ? "var(--brand)"
-                          : m > 0
-                            ? "rgba(0, 174, 236, 0.45)"
-                            : "rgba(128, 128, 128, 0.14)",
-                    }}
-                  />
-                  {hour % 4 === 0 && (
-                    <span
-                      className="text-[9.5px] font-mono"
-                      style={{ color: "var(--fg-muted)" }}
-                    >
-                      {hour}
-                    </span>
-                  )}
+                  <div className="w-full flex-1 flex items-end">
+                    <div
+                      className="w-full rounded-t-[6px] transition-all"
+                      style={{
+                        height: `${pct}%`,
+                        background:
+                          m > 0 ? "var(--brand)" : "var(--input-bg)",
+                        opacity: isPeak ? 1 : m > 0 ? 0.48 : 1,
+                      }}
+                    />
+                  </div>
+                  <span
+                    className="h-3.5 leading-[14px] text-[9.5px] font-mono tabular select-none"
+                    style={{ color: "var(--fg-muted)" }}
+                  >
+                    {hour % 4 === 0 ? hour : ""}
+                  </span>
                 </div>
               );
             })}
@@ -498,14 +510,14 @@ export function WatchStatsView({ onOpenUpSpace }: WatchStatsViewProps) {
                     </div>
                     <div
                       className="h-2 rounded-full overflow-hidden"
-                      style={{ background: "rgba(128, 128, 128, 0.16)" }}
+                      style={{ background: "var(--input-bg)" }}
                     >
                       <div
                         className="h-full rounded-full"
                         style={{
                           width: `${pct}%`,
-                          background:
-                            "linear-gradient(90deg, var(--brand), #7dd3fc)",
+                          background: "var(--brand)",
+                          opacity: 0.85,
                         }}
                       />
                     </div>

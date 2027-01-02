@@ -253,7 +253,7 @@ async fn serve_local_file(
         "cache" => "offline_cache",
         "note" => "notes_img",
         _ => {
-            return Response::builder()
+            return cors_headers(Response::builder())
                 .status(StatusCode::BAD_REQUEST)
                 .body(Body::empty())
                 .unwrap();
@@ -261,7 +261,7 @@ async fn serve_local_file(
     };
     let allowed_root = base_root.join(sub);
     let Ok(canon_root) = std::fs::canonicalize(&allowed_root) else {
-        return Response::builder()
+        return cors_headers(Response::builder())
             .status(StatusCode::NOT_FOUND)
             .body(Body::empty())
             .unwrap();
@@ -269,25 +269,25 @@ async fn serve_local_file(
     let clean_rel = q.path.trim_start_matches(['/', '\\']);
     let candidate = allowed_root.join(clean_rel);
     let Ok(canon_target) = std::fs::canonicalize(&candidate) else {
-        return Response::builder()
+        return cors_headers(Response::builder())
             .status(StatusCode::NOT_FOUND)
             .body(Body::empty())
             .unwrap();
     };
     if !canon_target.starts_with(&canon_root) || !canon_target.is_file() {
-        return Response::builder()
+        return cors_headers(Response::builder())
             .status(StatusCode::FORBIDDEN)
             .body(Body::empty())
             .unwrap();
     }
     let Ok(mut file) = tokio::fs::File::open(&canon_target).await else {
-        return Response::builder()
+        return cors_headers(Response::builder())
             .status(StatusCode::NOT_FOUND)
             .body(Body::empty())
             .unwrap();
     };
     let Ok(meta) = file.metadata().await else {
-        return Response::builder()
+        return cors_headers(Response::builder())
             .status(StatusCode::INTERNAL_SERVER_ERROR)
             .body(Body::empty())
             .unwrap();
@@ -300,19 +300,33 @@ async fn serve_local_file(
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.strip_prefix("bytes="))
     {
-        let mut parts = range_val.split('-');
-        let s = parts.next().and_then(|x| x.parse::<u64>().ok()).unwrap_or(0);
-        let e = parts
-            .next()
-            .and_then(|x| {
-                if x.is_empty() {
-                    None
-                } else {
-                    x.parse::<u64>().ok()
-                }
-            })
-            .unwrap_or_else(|| total_len.saturating_sub(1))
-            .min(total_len.saturating_sub(1));
+        let first_range = range_val.split(',').next().unwrap_or(range_val).trim();
+        let mut parts = first_range.splitn(2, '-');
+        let start_str = parts.next().unwrap_or("").trim();
+        let end_str = parts.next().unwrap_or("").trim();
+        let (s, e) = if start_str.is_empty() {
+            // Suffix range: bytes=-500 -> last 500 bytes
+            let suffix = end_str.parse::<u64>().unwrap_or(0);
+            if suffix == 0 || total_len == 0 {
+                (total_len, total_len)
+            } else {
+                (
+                    total_len.saturating_sub(suffix),
+                    total_len.saturating_sub(1),
+                )
+            }
+        } else {
+            let s = start_str.parse::<u64>().unwrap_or(0);
+            let e = if end_str.is_empty() {
+                total_len.saturating_sub(1)
+            } else {
+                end_str
+                    .parse::<u64>()
+                    .unwrap_or_else(|_| total_len.saturating_sub(1))
+                    .min(total_len.saturating_sub(1))
+            };
+            (s, e)
+        };
         if s >= total_len || s > e {
             return cors_headers(Response::builder())
                 .status(StatusCode::RANGE_NOT_SATISFIABLE)
@@ -326,7 +340,7 @@ async fn serve_local_file(
     };
 
     if start > 0 && file.seek(std::io::SeekFrom::Start(start)).await.is_err() {
-        return Response::builder()
+        return cors_headers(Response::builder())
             .status(StatusCode::INTERNAL_SERVER_ERROR)
             .body(Body::empty())
             .unwrap();
@@ -571,13 +585,19 @@ async fn proxy_hls(
         .await;
 
     let Ok(upstream) = res else {
-        return Response::builder()
+        return cors_headers(Response::builder())
             .status(StatusCode::BAD_GATEWAY)
             .body(Body::empty())
             .unwrap();
     };
+    if !upstream.status().is_success() {
+        return cors_headers(Response::builder())
+            .status(upstream.status())
+            .body(Body::empty())
+            .unwrap();
+    }
     let Ok(text) = upstream.text().await else {
-        return Response::builder()
+        return cors_headers(Response::builder())
             .status(StatusCode::BAD_GATEWAY)
             .body(Body::empty())
             .unwrap();
@@ -601,6 +621,8 @@ async fn proxy_hls(
     let resolve_abs = |raw: &str| -> String {
         if raw.starts_with("http://") || raw.starts_with("https://") {
             raw.to_string()
+        } else if raw.starts_with("//") {
+            format!("https:{}", raw)
         } else if raw.starts_with('/') {
             format!("{}{}", origin, raw)
         } else {
@@ -651,6 +673,13 @@ async fn proxy_hls(
         .unwrap()
 }
 
+async fn cors_preflight() -> Response {
+    cors_headers(Response::builder())
+        .status(StatusCode::NO_CONTENT)
+        .body(Body::empty())
+        .unwrap()
+}
+
 pub async fn start_proxy_server() -> ProxyState {
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
@@ -670,11 +699,11 @@ pub async fn start_proxy_server() -> ProxyState {
     };
 
     let app = Router::new()
-        .route("/img", get(proxy_img))
-        .route("/media", get(proxy_media))
-        .route("/hls", get(proxy_hls))
-        .route("/mpd/{name}", get(serve_mpd))
-        .route("/local-file", get(serve_local_file))
+        .route("/img", get(proxy_img).options(cors_preflight))
+        .route("/media", get(proxy_media).options(cors_preflight))
+        .route("/hls", get(proxy_hls).options(cors_preflight))
+        .route("/mpd/{name}", get(serve_mpd).options(cors_preflight))
+        .route("/local-file", get(serve_local_file).options(cors_preflight))
         .with_state(state.clone());
 
     tokio::spawn(async move {

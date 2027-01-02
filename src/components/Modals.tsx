@@ -44,43 +44,74 @@ export function QrLoginModal({
   onLoggedInRef.current = onLoggedIn;
   onCloseRef.current = onClose;
 
+  const qrReqIdRef = useRef(0);
+
   const loadQr = async () => {
+    const reqId = ++qrReqIdRef.current;
     setLoading(true);
     setStatusText("正在生成登录二维码…");
     try {
       const qr = await api.qrGenerate();
+      if (reqId !== qrReqIdRef.current) return;
       setSession(qr);
       setStatusText("请使用哔哩哔哩 App 扫一扫");
     } catch (e) {
-      setStatusText(String(e));
+      if (reqId === qrReqIdRef.current) setStatusText(String(e));
     } finally {
-      setLoading(false);
+      if (reqId === qrReqIdRef.current) setLoading(false);
     }
   };
 
   useEffect(() => {
-    if (open) loadQr();
-    else setSession(null);
+    if (open) {
+      void loadQr();
+      const onKey = (e: KeyboardEvent) => {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          e.stopPropagation();
+          onCloseRef.current();
+        }
+      };
+      window.addEventListener("keydown", onKey, true);
+      return () => {
+        qrReqIdRef.current += 1;
+        window.removeEventListener("keydown", onKey, true);
+      };
+    } else {
+      qrReqIdRef.current += 1;
+      setSession(null);
+    }
   }, [open]);
 
   useEffect(() => {
     if (!open || !session) return;
     let alive = true;
+    let inFlight = false;
     const timer = window.setInterval(async () => {
+      if (inFlight || !alive) return;
+      inFlight = true;
       try {
         const res = await api.qrPoll(session.qrcode_key);
         if (!alive) return;
-        if (res.code === 0 && res.profile) {
+        if (res.code === 0) {
+          window.clearInterval(timer);
           setStatusText("登录成功");
-          onLoggedInRef.current(res.profile);
+          const prof = res.profile ?? (await api.getProfile().catch(() => null));
+          if (!alive) return;
+          if (prof) {
+            onLoggedInRef.current(prof);
+          }
           onCloseRef.current();
         } else if (res.code === 86090) {
           setStatusText("已扫码，请在手机上点击确认登录");
         } else if (res.code === 86038) {
+          window.clearInterval(timer);
           setStatusText("二维码已过期，请点击刷新");
         }
       } catch {
         // ignore transient poll hiccup
+      } finally {
+        inFlight = false;
       }
     }, 2000);
     return () => {
@@ -180,15 +211,19 @@ function TogglePill({
   return (
     <button
       type="button"
+      role="switch"
+      aria-checked={checked}
       onClick={onChange}
       className="w-10.5 h-6 rounded-full p-0.5 transition-colors pressable shrink-0"
       style={{
-        background: checked ? "var(--brand)" : "var(--input-bg)",
+        background: checked ? "var(--surface-active)" : "var(--input-bg)",
+        border: checked ? "1px solid transparent" : "1px solid var(--divider)",
       }}
     >
       <div
-        className="w-5 h-5 rounded-full bg-white shadow transition-transform duration-200"
+        className="w-4.5 h-4.5 rounded-full shadow-sm transition-transform duration-200"
         style={{
+          background: checked ? "var(--surface-active-fg)" : "#ffffff",
           transform: checked ? "translateX(18px)" : "translateX(0px)",
         }}
       />
@@ -222,6 +257,19 @@ export function FavFolderModal({
   const onRequireLoginRef = useRef(onRequireLogin);
   onCloseRef.current = onClose;
   onRequireLoginRef.current = onRequireLogin;
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        onCloseRef.current();
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [open]);
 
   useEffect(() => {
     if (!open || !aid) return;
@@ -307,7 +355,7 @@ export function FavFolderModal({
           >
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2 text-[15px] font-semibold">
-                <Bookmark size={16} style={{ color: "var(--accent)" }} />
+                <Bookmark size={16} style={{ color: "var(--brand)" }} />
                 <span>添加到收藏夹</span>
               </div>
               <button
@@ -324,7 +372,7 @@ export function FavFolderModal({
                 <Loader2
                   size={20}
                   className="animate-spin"
-                  style={{ color: "var(--accent)" }}
+                  style={{ color: "var(--brand)" }}
                 />
               </div>
             ) : error ? (
@@ -345,7 +393,7 @@ export function FavFolderModal({
                       className="w-full px-3 py-2.5 rounded-xl flex items-center justify-between gap-3 text-left pressable hover:bg-[var(--surface-hover)]"
                       style={{
                         background: checked
-                          ? "var(--accent-soft)"
+                          ? "var(--brand-soft)"
                           : "transparent",
                       }}
                     >
@@ -364,9 +412,12 @@ export function FavFolderModal({
                         className="w-5 h-5 rounded-md flex items-center justify-center shrink-0 transition-colors"
                         style={{
                           background: checked
-                            ? "var(--accent)"
+                            ? "var(--surface-active)"
                             : "var(--input-bg)",
-                          color: "#ffffff",
+                          color: checked
+                            ? "var(--surface-active-fg)"
+                            : "transparent",
+                          border: checked ? "none" : "1px solid var(--divider)",
                         }}
                       >
                         {checked && <Check size={13} strokeWidth={2.6} />}
@@ -388,8 +439,7 @@ export function FavFolderModal({
               <button
                 onClick={handleConfirm}
                 disabled={loading || saving}
-                className="h-8.5 px-5 rounded-full text-[12.5px] font-semibold text-white pressable disabled:opacity-50"
-                style={{ background: "var(--accent)" }}
+                className="lg-accent-btn h-8.5 px-5 rounded-full text-[12.5px] font-semibold pressable disabled:opacity-50"
               >
                 {saving ? "保存中…" : "确定"}
               </button>
@@ -420,6 +470,19 @@ export function UpdateAvailableModal({
 }) {
   const [updating, setUpdating] = useState(false);
   const [progress, setProgress] = useState<UpdateDownloadProgress | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !updating) {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [open, updating, onClose]);
 
   useEffect(() => {
     if (!open) {

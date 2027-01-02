@@ -69,6 +69,7 @@ export function CommandPalette({
   const [q, setQ] = useState("");
   const [sel, setSel] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const itemRefs = useRef<Record<number, HTMLButtonElement | null>>({});
 
   useEffect(() => {
     if (open) {
@@ -77,6 +78,19 @@ export function CommandPalette({
       window.setTimeout(() => inputRef.current?.focus(), 30);
     }
   }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onWinKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onWinKey, true);
+    return () => window.removeEventListener("keydown", onWinKey, true);
+  }, [open, onClose]);
 
   const commands = useMemo<CommandItem[]>(
     () => [
@@ -208,17 +222,30 @@ export function CommandPalette({
   const filtered = useMemo(() => {
     const clean = q.trim().toLowerCase();
     if (!clean) return commands;
-    return commands.filter(
+    const matched = commands.filter(
       (c) =>
         c.label.toLowerCase().includes(clean) ||
         (c.hint || "").toLowerCase().includes(clean) ||
         c.group.toLowerCase().includes(clean),
     );
-  }, [commands, q]);
+    const searchEntry: CommandItem = {
+      id: "__direct_search__",
+      label: `直接搜索 / 解析「${q.trim()}」`,
+      hint: "回车直达",
+      group: "搜索",
+      icon: <Search size={14.5} />,
+      run: () => onSearch(q.trim()),
+    };
+    return [searchEntry, ...matched];
+  }, [commands, q, onSearch]);
 
   useEffect(() => {
     setSel(0);
   }, [q]);
+
+  useEffect(() => {
+    itemRefs.current[sel]?.scrollIntoView({ block: "nearest" });
+  }, [sel]);
 
   const execute = (item?: CommandItem) => {
     onClose();
@@ -233,12 +260,13 @@ export function CommandPalette({
     <AnimatePresence>
       {open && (
         <motion.div
+          data-bilikino-modal="true"
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           transition={{ duration: 0.14 }}
           onClick={onClose}
-          className="fixed inset-0 z-50 flex items-start justify-center pt-[13vh] px-4"
+          className="fixed inset-0 z-[9992] flex items-start justify-center pt-[13vh] px-4"
           style={{
             background: "rgba(0, 0, 0, 0.34)",
             backdropFilter: "blur(6px)",
@@ -296,27 +324,15 @@ export function CommandPalette({
             </div>
 
             <div className="max-h-[54vh] overflow-y-auto kino-scroll p-2 space-y-1">
-              {q.trim() && (
-                <button
-                  onClick={() => execute(undefined)}
-                  className="w-full px-3 py-2.5 rounded-xl flex items-center justify-between gap-2 text-left text-[13px] hover:bg-[var(--surface-hover)] pressable"
-                  style={{ color: "var(--brand-ink)" }}
-                >
-                  <span className="flex items-center gap-2.5 truncate">
-                    <Search size={14.5} />
-                    <span className="truncate font-medium">
-                      直接搜索 / 解析「{q.trim()}」
-                    </span>
-                  </span>
-                  <CornerDownLeft size={13} className="opacity-60 shrink-0" />
-                </button>
-              )}
-
               {filtered.map((item, idx) => {
                 const active = idx === sel;
+                const isDirectSearch = item.id === "__direct_search__";
                 return (
                   <button
                     key={item.id}
+                    ref={(el) => {
+                      itemRefs.current[idx] = el;
+                    }}
                     onMouseEnter={() => setSel(idx)}
                     onClick={() => execute(item)}
                     className={`w-full px-3 py-2.5 rounded-xl flex items-center justify-between gap-3 text-left text-[13px] pressable ${
@@ -333,15 +349,19 @@ export function CommandPalette({
                       <span className="truncate font-medium">{item.label}</span>
                     </span>
                     <span
-                      className="relative z-10 text-[11px] shrink-0"
+                      className="relative z-10 text-[11px] shrink-0 flex items-center gap-1"
                       style={{
                         color: active
                           ? "var(--lens-fg)"
                           : "var(--fg-muted)",
-                        opacity: active ? 0.72 : 1,
+                        opacity: active ? 0.78 : 1,
                       }}
                     >
-                      {item.hint || item.group}
+                      {isDirectSearch ? (
+                        <CornerDownLeft size={13} />
+                      ) : (
+                        item.hint || item.group
+                      )}
                     </span>
                   </button>
                 );

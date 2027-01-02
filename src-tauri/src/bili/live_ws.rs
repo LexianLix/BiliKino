@@ -83,7 +83,8 @@ fn unpack_frames(data: &[u8], room_id: u64, out: &mut Vec<LiveDanmakuEvent>) {
             data[offset + 10],
             data[offset + 11],
         ]);
-        if pkt_len < 16 || header_len < 16 || offset + pkt_len > data.len() {
+        if pkt_len < 16 || header_len < 16 || header_len > pkt_len || offset + pkt_len > data.len()
+        {
             break;
         }
         let body = &data[offset + header_len..offset + pkt_len];

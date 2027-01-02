@@ -61,7 +61,9 @@ export const EmotePickerPopover = memo(function EmotePickerPopover({
                   active ? "lg-accent-btn" : "hover:bg-[var(--surface-hover)]"
                 }`}
                 style={{
-                  color: active ? "var(--brand-ink)" : "var(--fg-secondary)",
+                  color: active
+                    ? "var(--surface-active-fg)"
+                    : "var(--fg-secondary)",
                 }}
               >
                 {pkg.url && (

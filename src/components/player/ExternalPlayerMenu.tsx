@@ -14,6 +14,7 @@ interface ExternalPlayerMenuProps {
   playInfo: PlayInfo | null;
   danmaku: DanmakuItem[];
   currentTime: number;
+  preferredPlayer?: string;
   variant?: "popover" | "inline-items";
   onLaunched?: () => void;
 }
@@ -23,6 +24,7 @@ export const ExternalPlayerMenu = memo(function ExternalPlayerMenu({
   playInfo,
   danmaku,
   currentTime,
+  preferredPlayer = "",
   variant = "popover",
   onLaunched,
 }: ExternalPlayerMenuProps) {
@@ -43,9 +45,20 @@ export const ExternalPlayerMenu = memo(function ExternalPlayerMenu({
       toast.info("视频流尚未加载完成，请稍候重试");
       return;
     }
-    const videoUrl = playInfo.mpd_url || playInfo.mp4_url;
-    const audioUrl =
-      playInfo.mpd_url || playInfo.mp4_url ? null : playInfo.audio_url || null;
+    // mpv supports separate DASH video + --audio-file cleanly (avoids local MPD quirks & keeps 4K/AV1);
+    // PotPlayer does not accept --audio-file, so use muxed MPD or progressive MP4.
+    let videoUrl: string | null = null;
+    let audioUrl: string | null = null;
+    if (kind === "potplayer") {
+      videoUrl = playInfo.mpd_url || playInfo.mp4_url;
+      audioUrl = null;
+    } else if (playInfo.mp4_url && playInfo.audio_url) {
+      videoUrl = playInfo.mp4_url;
+      audioUrl = playInfo.audio_url;
+    } else {
+      videoUrl = playInfo.mpd_url || playInfo.mp4_url;
+      audioUrl = null;
+    }
     if (!videoUrl) {
       toast.error("未获取到可转发的视频流地址");
       return;
@@ -90,6 +103,17 @@ export const ExternalPlayerMenu = memo(function ExternalPlayerMenu({
           <span className="flex items-center gap-2">
             <MonitorPlay size={13.5} style={{ color: "var(--brand)" }} />
             <span>用 mpv 打开</span>
+            {preferredPlayer === "mpv" && (
+              <span
+                className="text-[9.5px] px-1.5 py-0.5 rounded-full font-semibold"
+                style={{
+                  background: "var(--brand-soft)",
+                  color: "var(--brand-ink)",
+                }}
+              >
+                偏好
+              </span>
+            )}
           </span>
           <span
             className="text-[10px] px-1.5 py-0.5 rounded-full"
@@ -112,6 +136,17 @@ export const ExternalPlayerMenu = memo(function ExternalPlayerMenu({
           <span className="flex items-center gap-2">
             <MonitorPlay size={13.5} />
             <span>用 PotPlayer 打开</span>
+            {preferredPlayer === "potplayer" && (
+              <span
+                className="text-[9.5px] px-1.5 py-0.5 rounded-full font-semibold"
+                style={{
+                  background: "var(--brand-soft)",
+                  color: "var(--brand-ink)",
+                }}
+              >
+                偏好
+              </span>
+            )}
           </span>
           <span
             className="text-[10px] px-1.5 py-0.5 rounded-full"

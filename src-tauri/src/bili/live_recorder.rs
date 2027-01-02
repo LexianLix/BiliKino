@@ -300,9 +300,16 @@ impl LiveRecorderManager {
         let bytes_c = bytes_counter.clone();
         let path_c = raw_path.clone();
         let http_c = self.http.clone();
+        let records_c = self.records.clone();
 
         let join = tokio::spawn(async move {
             let Ok(mut file) = tokio::fs::File::create(&path_c).await else {
+                let mut guard = records_c.lock().await;
+                if let Some(cur) = guard.get(&room_id) {
+                    if Arc::ptr_eq(&cur.stop_flag, &stop_c) {
+                        guard.remove(&room_id);
+                    }
+                }
                 return;
             };
             let mut last_emit = Instant::now();
@@ -395,7 +402,7 @@ impl LiveRecorderManager {
             {
                 let mut stream = resp.bytes_stream();
                 while !stop_c.load(Ordering::Relaxed) {
-                    match tokio::time::timeout(Duration::from_secs(5), stream.next()).await {
+                    match tokio::time::timeout(Duration::from_secs(2), stream.next()).await {
                         Ok(Some(Ok(chunk))) => {
                             if file.write_all(&chunk).await.is_err() {
                                 break;
@@ -420,6 +427,15 @@ impl LiveRecorderManager {
                 }
             }
             let _ = file.flush().await;
+            drop(file);
+            if !stop_c.load(Ordering::Relaxed) {
+                let mut guard = records_c.lock().await;
+                if let Some(cur) = guard.get(&room_id) {
+                    if Arc::ptr_eq(&cur.stop_flag, &stop_c) {
+                        guard.remove(&room_id);
+                    }
+                }
+            }
             let _ = app.emit(
                 "live-record-tick",
                 LiveRecordTickEvent {
@@ -455,7 +471,14 @@ impl LiveRecorderManager {
 
         job.stop_flag.store(true, Ordering::Relaxed);
         let duration_sec = job.started_at.elapsed().as_secs();
-        let _ = tokio::time::timeout(Duration::from_secs(4), job.join).await;
+        let mut join = job.join;
+        if tokio::time::timeout(Duration::from_secs(4), &mut join)
+            .await
+            .is_err()
+        {
+            join.abort();
+            let _ = join.await;
+        }
 
         let raw_path = job.raw_path;
         let _ = job.is_hls;
@@ -507,6 +530,7 @@ impl LiveRecorderManager {
         let stop_c = stop_flag.clone();
         let ring_c = ring.clone();
         let http_c = self.http.clone();
+        let replays_c = self.replays.clone();
 
         tokio::spawn(async move {
             if is_hls {
@@ -595,47 +619,124 @@ impl LiveRecorderManager {
                 .await
             {
                 let mut stream = resp.bytes_stream();
-                let mut bucket = Vec::with_capacity(256 * 1024);
+                let mut parse_buf: Vec<u8> = Vec::with_capacity(256 * 1024);
+                let mut bucket: Vec<u8> = Vec::with_capacity(256 * 1024);
                 let mut bucket_started = Instant::now();
-                let mut captured_header = false;
+                let mut parsed_flv_header = false;
                 while !stop_c.load(Ordering::Relaxed) {
-                    match tokio::time::timeout(Duration::from_secs(4), stream.next()).await {
+                    match tokio::time::timeout(Duration::from_secs(2), stream.next()).await {
                         Ok(Some(Ok(chunk))) => {
-                            if !captured_header {
-                                // Keep first FLV header + script metadata block cleanly
-                                let mut g = ring_c.lock().await;
-                                g.init_header.extend_from_slice(&chunk);
-                                if g.init_header.len() >= 1024 {
-                                    captured_header = true;
+                            parse_buf.extend_from_slice(&chunk);
+                            // 1) Parse 9-byte FLV header + 4-byte PreviousTagSize0
+                            if !parsed_flv_header {
+                                if parse_buf.len() < 13 {
+                                    continue;
                                 }
-                                continue;
+                                let header_len = if parse_buf.starts_with(b"FLV") {
+                                    let off = u32::from_be_bytes([
+                                        parse_buf[5],
+                                        parse_buf[6],
+                                        parse_buf[7],
+                                        parse_buf[8],
+                                    ]) as usize;
+                                    off.max(9) + 4
+                                } else {
+                                    13
+                                };
+                                if parse_buf.len() < header_len {
+                                    continue;
+                                }
+                                let mut g = ring_c.lock().await;
+                                g.init_header.extend_from_slice(&parse_buf[..header_len]);
+                                drop(g);
+                                parse_buf.drain(..header_len);
+                                parsed_flv_header = true;
                             }
-                            bucket.extend_from_slice(&chunk);
-                            let elapsed = bucket_started.elapsed().as_secs_f64();
-                            if elapsed >= 1.0 || bucket.len() >= 512 * 1024 {
-                                let mut g = ring_c.lock().await;
-                                let len = bucket.len();
-                                g.chunks.push_back(ReplayChunk {
-                                    bytes: std::mem::take(&mut bucket),
-                                    duration_sec: elapsed.max(0.5),
-                                });
-                                g.total_bytes += len;
-                                g.total_sec += elapsed.max(0.5);
-                                while (g.total_sec > MAX_REPLAY_SECS
-                                    || g.total_bytes > MAX_REPLAY_BYTES)
-                                    && g.chunks.len() > 2
-                                {
-                                    if let Some(old) = g.chunks.pop_front() {
-                                        g.total_bytes =
-                                            g.total_bytes.saturating_sub(old.bytes.len());
-                                        g.total_sec = (g.total_sec - old.duration_sec).max(0.0);
-                                    }
+
+                            // 2) Extract complete FLV tags (11-byte header + data_size + 4-byte prev_tag_size)
+                            loop {
+                                if parse_buf.len() < 15 {
+                                    break;
                                 }
-                                bucket_started = Instant::now();
+                                let tag_type = parse_buf[0] & 0x1f;
+                                let data_size = ((parse_buf[1] as usize) << 16)
+                                    | ((parse_buf[2] as usize) << 8)
+                                    | (parse_buf[3] as usize);
+                                let total_tag_len = 11 + data_size + 4;
+                                if total_tag_len > 16 * 1024 * 1024 {
+                                    // Malformed stream guard
+                                    parse_buf.clear();
+                                    break;
+                                }
+                                if parse_buf.len() < total_tag_len {
+                                    break;
+                                }
+                                let tag_bytes: Vec<u8> = parse_buf.drain(..total_tag_len).collect();
+                                let payload = &tag_bytes[11..11 + data_size];
+
+                                let is_script = tag_type == 18;
+                                let is_audio_seq = tag_type == 8
+                                    && data_size >= 2
+                                    && (payload[0] >> 4) == 10
+                                    && payload[1] == 0;
+                                let is_video_seq = tag_type == 9
+                                    && data_size >= 2
+                                    && ((((payload[0] & 0x80) == 0)
+                                        && ((payload[0] & 0x0f) == 7 || (payload[0] & 0x0f) == 12)
+                                        && payload[1] == 0)
+                                        || (((payload[0] & 0x80) != 0)
+                                            && (payload[0] & 0x0f) == 0));
+
+                                if is_script || is_audio_seq || is_video_seq {
+                                    let mut g = ring_c.lock().await;
+                                    if g.init_header.len() < 128 * 1024 {
+                                        g.init_header.extend_from_slice(&tag_bytes);
+                                    }
+                                    continue;
+                                }
+
+                                let is_video_keyframe = tag_type == 9
+                                    && data_size >= 1
+                                    && ((payload[0] >> 4) & 0x07) == 1;
+
+                                let elapsed = bucket_started.elapsed().as_secs_f64();
+                                if !bucket.is_empty()
+                                    && ((is_video_keyframe && elapsed >= 1.0)
+                                        || bucket.len() >= 2 * 1024 * 1024)
+                                {
+                                    let mut g = ring_c.lock().await;
+                                    let len = bucket.len();
+                                    g.chunks.push_back(ReplayChunk {
+                                        bytes: std::mem::take(&mut bucket),
+                                        duration_sec: elapsed.max(0.5),
+                                    });
+                                    g.total_bytes += len;
+                                    g.total_sec += elapsed.max(0.5);
+                                    while (g.total_sec > MAX_REPLAY_SECS
+                                        || g.total_bytes > MAX_REPLAY_BYTES)
+                                        && g.chunks.len() > 2
+                                    {
+                                        if let Some(old) = g.chunks.pop_front() {
+                                            g.total_bytes =
+                                                g.total_bytes.saturating_sub(old.bytes.len());
+                                            g.total_sec = (g.total_sec - old.duration_sec).max(0.0);
+                                        }
+                                    }
+                                    bucket_started = Instant::now();
+                                }
+                                bucket.extend_from_slice(&tag_bytes);
                             }
                         }
                         Ok(None) => break,
                         _ => continue,
+                    }
+                }
+            }
+            if !stop_c.load(Ordering::Relaxed) {
+                let mut guard = replays_c.lock().await;
+                if let Some(cur) = guard.get(&room_id) {
+                    if Arc::ptr_eq(&cur.stop_flag, &stop_c) {
+                        guard.remove(&room_id);
                     }
                 }
             }

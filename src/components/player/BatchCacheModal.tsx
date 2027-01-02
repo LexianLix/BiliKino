@@ -39,19 +39,38 @@ export const BatchCacheModal = memo(function BatchCacheModal({
   onEnqueue,
 }: BatchCacheModalProps) {
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set());
-  const [cachedBvids, setCachedBvids] = useState<Set<string>>(new Set());
+  const [cachedKeys, setCachedKeys] = useState<Set<string>>(new Set());
   const [qn, setQn] = useState(defaultQn || 80);
 
   const keyOf = (it: BatchCacheCandidate) => `${it.bvid}:${it.cid}`;
+  const isCached = (it: BatchCacheCandidate) =>
+    cachedKeys.has(`${it.bvid}:${it.cid}`) || cachedKeys.has(`${it.bvid}:0`);
 
   useEffect(() => {
     if (!open) return;
     setSelectedKeys(new Set(items.map(keyOf)));
     api
       .listOfflineCaches()
-      .then((list) => setCachedBvids(new Set(list.map((c) => c.item.bvid))))
+      .then((list) =>
+        setCachedKeys(
+          new Set(list.map((c) => `${c.item.bvid}:${c.item.cid || 0}`)),
+        ),
+      )
       .catch(() => {});
   }, [open, items]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [open, onClose]);
 
   const selectedItems = useMemo(
     () => items.filter((it) => selectedKeys.has(keyOf(it))),
@@ -71,6 +90,7 @@ export const BatchCacheModal = memo(function BatchCacheModal({
 
   return createPortal(
     <div
+      data-bilikino-modal="true"
       onClick={onClose}
       className="fixed inset-0 z-[9990] flex items-center justify-center p-4"
       style={{
@@ -80,14 +100,14 @@ export const BatchCacheModal = memo(function BatchCacheModal({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="lg-modal w-full max-w-[600px] max-h-[82vh] flex flex-col overflow-hidden p-5 gap-4"
+        className="lg-modal rounded-[26px] w-full max-w-[600px] max-h-[82vh] flex flex-col overflow-hidden p-5 gap-4"
       >
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <div
               className="w-9 h-9 rounded-[14px] flex items-center justify-center shrink-0"
               style={{
-                background: "rgba(0, 174, 236, 0.14)",
+                background: "var(--brand-soft)",
                 color: "var(--brand)",
               }}
             >
@@ -125,11 +145,7 @@ export const BatchCacheModal = memo(function BatchCacheModal({
               type="button"
               onClick={() =>
                 setSelectedKeys(
-                  new Set(
-                    items
-                      .filter((it) => !cachedBvids.has(it.bvid))
-                      .map(keyOf),
-                  ),
+                  new Set(items.filter((it) => !isCached(it)).map(keyOf)),
                 )
               }
               className="lg-surface h-7 px-3 rounded-full text-[11.5px] font-medium pressable"
@@ -155,7 +171,9 @@ export const BatchCacheModal = memo(function BatchCacheModal({
                 }`}
                 style={{
                   color:
-                    qn === opt.qn ? "var(--brand-ink)" : "var(--fg-secondary)",
+                    qn === opt.qn
+                      ? "var(--surface-active-fg)"
+                      : "var(--fg-secondary)",
                 }}
               >
                 {opt.label}
@@ -169,23 +187,27 @@ export const BatchCacheModal = memo(function BatchCacheModal({
           {items.map((it, idx) => {
             const k = keyOf(it);
             const checked = selectedKeys.has(k);
-            const already = cachedBvids.has(it.bvid);
+            const already = isCached(it);
             return (
               <button
                 key={k}
                 type="button"
                 onClick={() => toggleKey(k)}
-                className={`w-full p-2.5 rounded-[16px] flex items-center gap-3 text-left transition-colors pressable ${
-                  checked ? "lg-accent-btn" : "lg-surface hover:bg-[var(--surface-hover)]"
-                }`}
+                className="lg-surface w-full p-2.5 rounded-[16px] flex items-center gap-3 text-left transition-all pressable hover:bg-[var(--surface-hover)]"
+                style={{
+                  background: checked ? "var(--brand-soft)" : undefined,
+                  boxShadow: checked
+                    ? "inset 0 0 0 1.5px var(--surface-active)"
+                    : undefined,
+                }}
               >
                 <span
-                  className="w-5 h-5 rounded-[7px] flex items-center justify-center shrink-0"
+                  className="w-5 h-5 rounded-[7px] flex items-center justify-center shrink-0 transition-colors"
                   style={{
                     background: checked
-                      ? "var(--brand)"
-                      : "rgba(128, 128, 128, 0.22)",
-                    color: "#fff",
+                      ? "var(--surface-active)"
+                      : "var(--input-bg)",
+                    color: checked ? "var(--surface-active-fg)" : "transparent",
                   }}
                 >
                   {checked && <Check size={12} strokeWidth={3} />}

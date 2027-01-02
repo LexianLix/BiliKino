@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   BellRing,
@@ -77,10 +77,11 @@ function TogglePill({
       className="w-10.5 h-6 rounded-full p-0.5 transition-colors shrink-0 cursor-pointer"
       style={{
         background: checked ? "var(--surface-active)" : "var(--input-bg)",
+        border: checked ? "1px solid transparent" : "1px solid var(--divider)",
       }}
     >
       <span
-        className={`block w-5 h-5 rounded-full shadow-sm transition-transform duration-150 ${
+        className={`block w-4.5 h-4.5 rounded-full shadow-sm transition-transform duration-150 ${
           checked ? "translate-x-4.5" : "translate-x-0"
         }`}
         style={{
@@ -189,6 +190,10 @@ export function SettingsCenterModal({
   const [specialCares, setSpecialCares] = useState<SpecialCareUp[]>([]);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [syncingSnapshots, setSyncingSnapshots] = useState(false);
+  const draftRef = useRef<UserPreferences>(draft);
+  draftRef.current = draft;
+  const saveTimerRef = useRef<number | null>(null);
+  const wallpaperInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     setDraft(prefs);
@@ -206,20 +211,45 @@ export function SettingsCenterModal({
   }, [open]);
 
   useEffect(() => {
+    return () => {
+      if (saveTimerRef.current) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
   }, [open, onClose]);
 
   if (!open) return null;
 
-  const commit = (patch: Partial<UserPreferences>) => {
-    const next = { ...draft, ...patch };
+  const commit = (patch: Partial<UserPreferences>, debounce = false) => {
+    const next = { ...draftRef.current, ...patch };
+    draftRef.current = next;
     setDraft(next);
-    onSave(next);
+    if (saveTimerRef.current) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    if (debounce) {
+      saveTimerRef.current = window.setTimeout(() => {
+        saveTimerRef.current = null;
+        onSave(draftRef.current);
+      }, 280);
+    } else {
+      onSave(next);
+    }
   };
 
   const handleWallpaperPick = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -435,35 +465,67 @@ export function SettingsCenterModal({
                   desc="明亮玻璃画廊 / 电影石墨暗房"
                   right={
                     <div
-                      className="p-1 rounded-full flex items-center gap-1"
-                      style={{ background: "var(--input-bg)" }}
+                      className="p-0.5 rounded-full flex items-center gap-0.5"
+                      style={{
+                        background: "var(--input-bg)",
+                        border: "1px solid var(--divider)",
+                      }}
                     >
                       <button
                         type="button"
-                        onClick={() => commit({ theme: "light" })}
-                        className="h-7 px-3 rounded-full text-[12px] font-medium flex items-center gap-1 pressable"
+                        onClick={() => {
+                          const fallbackPreset: UserPreferences["theme_preset"] =
+                            draft.backdrop_mode === "mica"
+                              ? "mica"
+                              : draft.backdrop_mode === "wallpaper"
+                                ? "custom"
+                                : "acrylic";
+                          const fixPreset =
+                            draft.theme_preset === "dark_cinema"
+                              ? fallbackPreset
+                              : draft.theme_preset;
+                          commit({ theme: "light", theme_preset: fixPreset });
+                        }}
+                        className={`h-7 px-3 rounded-full text-[12px] flex items-center gap-1 pressable ${
+                          draft.theme === "light"
+                            ? "lg-lens font-semibold"
+                            : "font-medium hover:bg-[var(--surface-hover)]"
+                        }`}
                         style={{
-                          background:
+                          color:
                             draft.theme === "light"
-                              ? "var(--surface)"
-                              : "transparent",
+                              ? "var(--lens-fg)"
+                              : "var(--fg-secondary)",
                         }}
                       >
                         <Sun size={12} /> 浅色
                       </button>
                       <button
                         type="button"
-                        onClick={() => commit({ theme: "dark" })}
-                        className="h-7 px-3 rounded-full text-[12px] font-medium flex items-center gap-1 pressable"
+                        onClick={() => {
+                          const fallbackPreset: UserPreferences["theme_preset"] =
+                            draft.backdrop_mode === "mica"
+                              ? "mica"
+                              : draft.backdrop_mode === "wallpaper"
+                                ? "custom"
+                                : "acrylic";
+                          const fixPreset =
+                            draft.theme_preset === "sky" ||
+                            draft.theme_preset === "sakura"
+                              ? fallbackPreset
+                              : draft.theme_preset;
+                          commit({ theme: "dark", theme_preset: fixPreset });
+                        }}
+                        className={`h-7 px-3 rounded-full text-[12px] flex items-center gap-1 pressable ${
+                          draft.theme === "dark"
+                            ? "lg-lens font-semibold"
+                            : "font-medium hover:bg-[var(--surface-hover)]"
+                        }`}
                         style={{
-                          background:
-                            draft.theme === "dark"
-                              ? "var(--surface-active)"
-                              : "transparent",
                           color:
                             draft.theme === "dark"
-                              ? "var(--surface-active-fg)"
-                              : undefined,
+                              ? "var(--lens-fg)"
+                              : "var(--fg-secondary)",
                         }}
                       >
                         <Moon size={12} /> 深色
@@ -601,6 +663,7 @@ export function SettingsCenterModal({
                         支持本地图片
                       </div>
                       <input
+                        ref={wallpaperInputRef}
                         type="file"
                         accept="image/*"
                         onChange={handleWallpaperPick}
@@ -616,7 +679,25 @@ export function SettingsCenterModal({
                   right={
                     <SegmentedControl
                       value={draft.backdrop_mode || "acrylic"}
-                      onChange={(v) => commit({ backdrop_mode: v })}
+                      onChange={(v) => {
+                        if (v === "wallpaper") {
+                          if (!draft.custom_wallpaper) {
+                            wallpaperInputRef.current?.click();
+                            return;
+                          }
+                          commit({
+                            backdrop_mode: "wallpaper",
+                            wallpaper: "custom",
+                            theme_preset: "custom",
+                          });
+                        } else {
+                          commit({
+                            backdrop_mode: v,
+                            wallpaper: "none",
+                            theme_preset: v === "mica" ? "mica" : "acrylic",
+                          });
+                        }
+                      }}
                       options={[
                         { value: "acrylic", label: "亚克力" },
                         { value: "mica", label: "云母" },
@@ -627,23 +708,43 @@ export function SettingsCenterModal({
                   }
                 />
 
-                <Row
-                  title="玻璃可读底雾浓度"
-                  desc={`当前 ${Math.round((draft.glass_opacity ?? 0.68) * 100)}%（越低越通透，越高文字越锐利清晰）`}
-                  right={
-                    <input
-                      type="range"
-                      min={0.48}
-                      max={0.92}
-                      step={0.02}
-                      value={Math.max(0.48, draft.glass_opacity ?? 0.68)}
-                      onChange={(e) =>
-                        commit({ glass_opacity: Number(e.target.value) })
+                {(() => {
+                  const isAcrylicActive =
+                    (draft.backdrop_mode || "acrylic") === "acrylic" &&
+                    draft.wallpaper !== "custom" &&
+                    !["sky", "sakura", "dark_cinema"].includes(
+                      draft.theme_preset || "",
+                    );
+                  return (
+                    <Row
+                      title="玻璃可读底雾浓度"
+                      desc={
+                        isAcrylicActive
+                          ? `当前 ${Math.round((draft.glass_opacity ?? 0.68) * 100)}%（越低越通透，越高文字越锐利清晰）`
+                          : "仅在「亚克力」透底材质下生效"
                       }
-                      className="w-36 accent-[var(--surface-active)]"
+                      right={
+                        <input
+                          type="range"
+                          min={0.48}
+                          max={0.92}
+                          step={0.02}
+                          disabled={!isAcrylicActive}
+                          value={Math.max(0.48, draft.glass_opacity ?? 0.68)}
+                          onChange={(e) =>
+                            commit(
+                              { glass_opacity: Number(e.target.value) },
+                              true,
+                            )
+                          }
+                          className={`w-36 accent-[var(--surface-active)] ${
+                            isAcrylicActive ? "" : "opacity-35 cursor-not-allowed"
+                          }`}
+                        />
+                      }
                     />
-                  }
-                />
+                  );
+                })()}
 
                 <Row
                   title="视频墙每行列数"
@@ -1079,7 +1180,7 @@ export function SettingsCenterModal({
                     rows={2}
                     value={draft.danmaku_blocked_words || ""}
                     onChange={(e) =>
-                      commit({ danmaku_blocked_words: e.target.value })
+                      commit({ danmaku_blocked_words: e.target.value }, true)
                     }
                     placeholder="如：前排, 剧透, 打卡…"
                     className="w-full p-2.5 rounded-2xl text-[12px] outline-none resize-none"
@@ -1219,7 +1320,7 @@ export function SettingsCenterModal({
                     rows={2}
                     value={draft.blocked_keywords || ""}
                     onChange={(e) =>
-                      commit({ blocked_keywords: e.target.value })
+                      commit({ blocked_keywords: e.target.value }, true)
                     }
                     placeholder="逗号分隔，如：震惊, 揭秘, 抽奖…"
                     className="w-full p-2.5 rounded-2xl text-[12px] outline-none resize-none"
@@ -1238,7 +1339,7 @@ export function SettingsCenterModal({
                     rows={2}
                     value={draft.comment_blocked_words || ""}
                     onChange={(e) =>
-                      commit({ comment_blocked_words: e.target.value })
+                      commit({ comment_blocked_words: e.target.value }, true)
                     }
                     placeholder="逗号分隔，如：互赞, 领券, 兼职, 进群…"
                     className="w-full p-2.5 rounded-2xl text-[12px] outline-none resize-none"
@@ -1417,7 +1518,9 @@ export function SettingsCenterModal({
                       <div style={{ color: "var(--fg-muted)" }}>API Base URL</div>
                       <input
                         value={draft.ai_api_base}
-                        onChange={(e) => commit({ ai_api_base: e.target.value })}
+                        onChange={(e) =>
+                          commit({ ai_api_base: e.target.value }, true)
+                        }
                         placeholder="https://api.deepseek.com/v1"
                         className="w-full h-9 px-3 rounded-xl outline-none"
                         style={{ background: "var(--input-bg)", color: "var(--fg)" }}
@@ -1427,7 +1530,9 @@ export function SettingsCenterModal({
                       <div style={{ color: "var(--fg-muted)" }}>模型名称</div>
                       <input
                         value={draft.ai_model}
-                        onChange={(e) => commit({ ai_model: e.target.value })}
+                        onChange={(e) =>
+                          commit({ ai_model: e.target.value }, true)
+                        }
                         placeholder="deepseek-chat / gpt-4o-mini"
                         className="w-full h-9 px-3 rounded-xl outline-none"
                         style={{ background: "var(--input-bg)", color: "var(--fg)" }}
@@ -1440,7 +1545,9 @@ export function SettingsCenterModal({
                       <input
                         type="password"
                         value={draft.ai_api_key}
-                        onChange={(e) => commit({ ai_api_key: e.target.value })}
+                        onChange={(e) =>
+                          commit({ ai_api_key: e.target.value }, true)
+                        }
                         placeholder="sk-..."
                         className="w-full h-9 px-3 rounded-xl outline-none"
                         style={{ background: "var(--input-bg)", color: "var(--fg)" }}
@@ -1474,8 +1581,15 @@ export function SettingsCenterModal({
                       checked={Boolean(draft.launch_at_startup)}
                       onChange={async () => {
                         const next = !draft.launch_at_startup;
-                        await api.setAutostartEnabled(next).catch(() => {});
-                        commit({ launch_at_startup: next });
+                        try {
+                          await api.setAutostartEnabled(next);
+                          commit({ launch_at_startup: next });
+                          toast.success(
+                            next ? "已开启开机自动启动" : "已关闭开机自动启动",
+                          );
+                        } catch (e) {
+                          toast.error(`设置开机自启失败：${String(e)}`);
+                        }
                       }}
                     />
                   }
@@ -1488,10 +1602,17 @@ export function SettingsCenterModal({
                       checked={Boolean(draft.protocol_handler_enabled)}
                       onChange={async () => {
                         const next = !draft.protocol_handler_enabled;
-                        await api
-                          .setProtocolHandlerEnabled(next)
-                          .catch(() => {});
-                        commit({ protocol_handler_enabled: next });
+                        try {
+                          await api.setProtocolHandlerEnabled(next);
+                          commit({ protocol_handler_enabled: next });
+                          toast.success(
+                            next
+                              ? "已注册 bilibili:// 与 bilikino:// 协议接管"
+                              : "已取消协议链接接管",
+                          );
+                        } catch (e) {
+                          toast.error(`协议接管设置失败：${String(e)}`);
+                        }
                       }}
                     />
                   }
@@ -1527,7 +1648,7 @@ export function SettingsCenterModal({
 
                 <Row
                   title="全局系统媒体切歌热键"
-                  desc="后台播放音乐房或视频时响应键盘实体播放/暂停/切歌键"
+                  desc="后台播放音乐房或视频时响应 Ctrl+Alt+Space / ← / → 与实体媒体键"
                   right={
                     <TogglePill
                       checked={draft.media_hotkeys_enabled !== false}

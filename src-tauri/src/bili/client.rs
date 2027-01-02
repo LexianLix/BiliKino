@@ -2105,11 +2105,11 @@ impl BiliClient {
                 });
                 let chosen_video = candidates
                     .iter()
-                    .find(|v| v["id"].as_u64().unwrap_or(0) == requested_qn)
+                    .find(|v| v["id"].as_u64().unwrap_or(0) == qn)
                     .or_else(|| {
                         candidates
                             .iter()
-                            .find(|v| v["id"].as_u64().unwrap_or(0) <= requested_qn)
+                            .find(|v| v["id"].as_u64().unwrap_or(0) <= qn)
                     })
                     .or_else(|| candidates.first())
                     .copied();
@@ -2470,34 +2470,64 @@ impl BiliClient {
 
     pub async fn fetch_comments_generic(
         &self,
-        oid: u64,
+        oid: &str,
         rtype: u32,
         page: u32,
         mode: u32,
     ) -> Result<Vec<CommentItem>, String> {
-        let json = self
-            .get_wbi_json(
-                "https://api.bilibili.com/x/v2/reply/wbi/main",
-                vec![
-                    ("oid".into(), oid.to_string()),
-                    ("type".into(), rtype.to_string()),
-                    ("mode".into(), mode.to_string()),
-                    ("next".into(), page.saturating_sub(1).to_string()),
-                    ("ps".into(), "20".into()),
-                ],
-            )
-            .await?;
+        let pn = page.max(1);
+        let sort = if mode == 2 { "0" } else { "2" };
+        let url = format!(
+            "https://api.bilibili.com/x/v2/reply?type={}&oid={}&pn={}&ps=20&sort={}",
+            rtype,
+            urlencoding::encode(oid),
+            pn,
+            sort
+        );
+        let json = match self.get_json(&url).await {
+            Ok(j) if j["code"].as_i64() == Some(0) => j,
+            _ => {
+                self.get_wbi_json(
+                    "https://api.bilibili.com/x/v2/reply/wbi/main",
+                    vec![
+                        ("oid".into(), oid.to_string()),
+                        ("type".into(), rtype.to_string()),
+                        ("mode".into(), mode.to_string()),
+                        ("next".into(), pn.saturating_sub(1).to_string()),
+                        ("ps".into(), "20".into()),
+                    ],
+                )
+                .await?
+            }
+        };
 
         let upper_mid = json["data"]["upper"]["mid"].as_u64().unwrap_or(0);
+        let mut seen = std::collections::HashSet::new();
         let mut list = Vec::new();
-        if let Some(top) = json["data"]["top_replies"].as_array() {
-            for r in top {
-                list.push(self.parse_comment(r, upper_mid));
+        if pn == 1 {
+            if let Some(top) = json["data"]["top_replies"].as_array() {
+                for r in top {
+                    let item = self.parse_comment(r, upper_mid);
+                    if item.rpid > 0 && seen.insert(item.rpid) {
+                        list.push(item);
+                    }
+                }
+            }
+            if let Some(upper_top) = json["data"]["upper"]["top"].as_object() {
+                if !upper_top.is_empty() {
+                    let item = self.parse_comment(&json["data"]["upper"]["top"], upper_mid);
+                    if item.rpid > 0 && seen.insert(item.rpid) {
+                        list.push(item);
+                    }
+                }
             }
         }
         if let Some(replies) = json["data"]["replies"].as_array() {
             for r in replies {
-                list.push(self.parse_comment(r, upper_mid));
+                let item = self.parse_comment(r, upper_mid);
+                if item.rpid > 0 && seen.insert(item.rpid) {
+                    list.push(item);
+                }
             }
         }
         Ok(list)
@@ -2509,7 +2539,8 @@ impl BiliClient {
         page: u32,
         mode: u32,
     ) -> Result<Vec<CommentItem>, String> {
-        self.fetch_comments_generic(oid, 1, page, mode).await
+        self.fetch_comments_generic(&oid.to_string(), 1, page, mode)
+            .await
     }
 
     pub async fn fetch_sponsor_segments(&self, bvid: &str) -> Vec<SponsorSegment> {
@@ -2668,8 +2699,10 @@ impl BiliClient {
         cues: Vec<SubtitleCue>,
     ) -> Result<Vec<AiChapter>, String> {
         let prefs = self.store.lock().await.state.prefs.clone();
-        if prefs.ai_api_base.trim().is_empty() || prefs.ai_api_key.trim().is_empty() {
-            return Err("未配置 AI 模型接口，请在设置中填入 OpenAI 兼容 API Base 与 Key。".into());
+        let base = prefs.ai_api_base.trim();
+        let is_local = base.contains("127.0.0.1") || base.contains("localhost");
+        if base.is_empty() || (!is_local && prefs.ai_api_key.trim().is_empty()) {
+            return Err("未配置 AI 模型接口，请在设置中填入 OpenAI 兼容 API Base 与 Key（本地 Ollama 可留空 Key）。".into());
         }
         if cues.is_empty() {
             return Err("该视频暂无可用字幕（需登录或视频本身带 CC/AI 字幕）。".into());
@@ -2682,10 +2715,11 @@ impl BiliClient {
             .collect::<Vec<_>>()
             .join("\n");
 
-        let endpoint = format!(
-            "{}/chat/completions",
-            prefs.ai_api_base.trim_end_matches('/')
-        );
+        let endpoint = if base.ends_with("/chat/completions") {
+            base.to_string()
+        } else {
+            format!("{}/chat/completions", base.trim_end_matches('/'))
+        };
         let payload = serde_json::json!({
             "model": prefs.ai_model,
             "temperature": 0.2,
@@ -3110,7 +3144,7 @@ impl BiliClient {
                             })
                         })
                         .collect();
-                    if !cloud.is_empty() {
+                    if h_json["code"].as_i64() == Some(0) {
                         history = cloud;
                     }
                 }
@@ -3120,27 +3154,32 @@ impl BiliClient {
                 .get_json("https://api.bilibili.com/x/v2/history/toview/web")
                 .await
             {
-                if let Some(list) = tv_json["data"]["list"].as_array() {
-                    let cloud_wl: Vec<LocalHistoryItem> = list
-                        .iter()
-                        .filter_map(|i| {
-                            let bvid = i["bvid"].as_str()?.to_string();
-                            Some(LocalHistoryItem {
-                                aid: i["aid"].as_u64().unwrap_or(0),
-                                bvid,
-                                cid: i["cid"].as_u64().unwrap_or(0),
-                                title: i["title"].as_str().unwrap_or("").to_string(),
-                                cover: self.proxy.img_url(i["pic"].as_str().unwrap_or("")),
-                                owner_name: i["owner"]["name"].as_str().unwrap_or("").to_string(),
-                                duration: i["duration"].as_u64().unwrap_or(0),
-                                progress: i["progress"].as_f64().unwrap_or(0.0),
-                                updated_at: i["add_at"].as_u64().unwrap_or(0),
-                            })
+                if tv_json["code"].as_i64() == Some(0) {
+                    let cloud_wl: Vec<LocalHistoryItem> = tv_json["data"]["list"]
+                        .as_array()
+                        .map(|list| {
+                            list.iter()
+                                .filter_map(|i| {
+                                    let bvid = i["bvid"].as_str()?.to_string();
+                                    Some(LocalHistoryItem {
+                                        aid: i["aid"].as_u64().unwrap_or(0),
+                                        bvid,
+                                        cid: i["cid"].as_u64().unwrap_or(0),
+                                        title: i["title"].as_str().unwrap_or("").to_string(),
+                                        cover: self.proxy.img_url(i["pic"].as_str().unwrap_or("")),
+                                        owner_name: i["owner"]["name"].as_str().unwrap_or("").to_string(),
+                                        duration: i["duration"].as_u64().unwrap_or(0),
+                                        progress: i["progress"].as_f64().unwrap_or(0.0),
+                                        updated_at: i["add_at"].as_u64().unwrap_or(0),
+                                    })
+                                })
+                                .collect()
                         })
-                        .collect();
-                    if !cloud_wl.is_empty() {
-                        watch_later = cloud_wl;
-                    }
+                        .unwrap_or_default();
+                    watch_later = cloud_wl.clone();
+                    let mut st = self.store.lock().await;
+                    st.state.watch_later = cloud_wl;
+                    st.save();
                 }
             }
 
@@ -3281,7 +3320,7 @@ impl BiliClient {
                     ("fontsize", "25".into()),
                     ("pool", "0".into()),
                     ("mode", mode.to_string()),
-                    ("rnd", format!("{}", progress_ms * 1000 + 13)),
+                    ("rnd", format!("{}", SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_micros())),
                     ("csrf", csrf),
                 ],
             )
@@ -3793,9 +3832,9 @@ impl BiliClient {
         let mut current_qn = data["quality"].as_u64().unwrap_or(qn);
         let mut chosen_codec = "H.264".to_string();
         let mut cdn_host = String::new();
-        let block_pcdn = {
+        let (block_pcdn, pref_codec) = {
             let st = self.store.lock().await;
-            st.state.prefs.block_pcdn
+            (st.state.prefs.block_pcdn, st.state.prefs.preferred_codec.clone())
         };
         let duration_sec = data["dash"]["duration"]
             .as_f64()
@@ -3817,13 +3856,42 @@ impl BiliClient {
                 if candidates.is_empty() {
                     candidates = videos.iter().collect();
                 }
+                let codec_rank = |v: &&Value| -> u8 {
+                    let c = v["codecid"].as_u64().unwrap_or(7);
+                    match pref_codec.as_str() {
+                        "h264" => match c {
+                            7 => 3,
+                            12 => 2,
+                            _ => 1,
+                        },
+                        "hevc" => match c {
+                            12 => 3,
+                            7 => 2,
+                            _ => 1,
+                        },
+                        "av1" => match c {
+                            13 => 3,
+                            12 => 2,
+                            _ => 1,
+                        },
+                        _ => match c {
+                            13 => 3,
+                            12 => 2,
+                            _ => 1,
+                        },
+                    }
+                };
                 candidates.sort_by(|a, b| {
-                    b["id"].as_u64().unwrap_or(0).cmp(&a["id"].as_u64().unwrap_or(0))
+                    b["id"]
+                        .as_u64()
+                        .unwrap_or(0)
+                        .cmp(&a["id"].as_u64().unwrap_or(0))
+                        .then_with(|| codec_rank(b).cmp(&codec_rank(a)))
                 });
                 let chosen_video = candidates
                     .iter()
-                    .find(|v| v["id"].as_u64().unwrap_or(0) == requested_qn)
-                    .or_else(|| candidates.iter().find(|v| v["id"].as_u64().unwrap_or(0) <= requested_qn))
+                    .find(|v| v["id"].as_u64().unwrap_or(0) == qn)
+                    .or_else(|| candidates.iter().find(|v| v["id"].as_u64().unwrap_or(0) <= qn))
                     .or_else(|| candidates.first())
                     .copied();
                 let chosen_audio = audios
@@ -4628,15 +4696,53 @@ impl BiliClient {
         add: bool,
         item: Option<LocalHistoryItem>,
     ) -> Result<bool, String> {
-        if let Some(csrf) = self.store.lock().await.csrf() {
-            let url = if add {
-                "https://api.bilibili.com/x/v2/history/toview/add"
+        let csrf_opt = self.store.lock().await.csrf();
+        if let Some(csrf) = csrf_opt {
+            if add {
+                let _ = self
+                    .post_form(
+                        "https://api.bilibili.com/x/v2/history/toview/add",
+                        &[("bvid", bvid.to_string()), ("csrf", csrf)],
+                    )
+                    .await;
             } else {
-                "https://api.bilibili.com/x/v2/history/toview/del"
-            };
-            let _ = self
-                .post_form(url, &[("bvid", bvid.to_string()), ("csrf", csrf)])
-                .await;
+                // Bilibili `/x/v2/history/toview/del` requires numeric `aid`!
+                let mut aid = item.as_ref().map(|it| it.aid).unwrap_or(0);
+                if aid == 0 {
+                    let st = self.store.lock().await;
+                    aid = st
+                        .state
+                        .watch_later
+                        .iter()
+                        .find(|w| w.bvid == bvid && w.aid > 0)
+                        .map(|w| w.aid)
+                        .or_else(|| {
+                            st.state
+                                .history
+                                .iter()
+                                .find(|h| h.bvid == bvid && h.aid > 0)
+                                .map(|h| h.aid)
+                        })
+                        .unwrap_or(0);
+                }
+                if aid == 0 && !bvid.is_empty() {
+                    let vurl = format!(
+                        "https://api.bilibili.com/x/web-interface/view?bvid={}",
+                        urlencoding::encode(bvid)
+                    );
+                    if let Ok(vj) = self.get_json(&vurl).await {
+                        aid = vj["data"]["aid"].as_u64().unwrap_or(0);
+                    }
+                }
+                if aid > 0 {
+                    let _ = self
+                        .post_form(
+                            "https://api.bilibili.com/x/v2/history/toview/del",
+                            &[("aid", aid.to_string()), ("csrf", csrf)],
+                        )
+                        .await;
+                }
+            }
         }
         let mut store = self.store.lock().await;
         if add {
@@ -5203,7 +5309,7 @@ impl BiliClient {
 
     pub async fn post_comment_generic(
         &self,
-        oid: u64,
+        oid: &str,
         rtype: u32,
         message: &str,
     ) -> Result<String, String> {
@@ -5231,7 +5337,7 @@ impl BiliClient {
         }
     }
 
-    pub async fn delete_comment(&self, oid: u64, rtype: u32, rpid: u64) -> Result<String, String> {
+    pub async fn delete_comment(&self, oid: &str, rtype: u32, rpid: u64) -> Result<String, String> {
         let csrf = self
             .store
             .lock()
@@ -5258,7 +5364,7 @@ impl BiliClient {
 
     pub async fn action_like_comment_generic(
         &self,
-        oid: u64,
+        oid: &str,
         rtype: u32,
         rpid: u64,
         like: bool,
@@ -5306,7 +5412,7 @@ impl BiliClient {
             .ok_or_else(|| "请先扫码登录 B站账号".to_string())?;
         let res = self
             .post_form(
-                "https://api.bilibili.com/x/v3/folder/create",
+                "https://api.bilibili.com/x/v3/fav/folder/add",
                 &[
                     ("title", clean.to_string()),
                     ("intro", intro.trim().to_string()),
@@ -5342,6 +5448,13 @@ impl BiliClient {
             )
             .await?;
         if res["code"].as_i64() == Some(0) {
+            let mut st = self.store.lock().await;
+            st.state.watch_later.retain(|w| {
+                let finished = w.progress < 0.0
+                    || (w.duration > 0 && w.progress >= (w.duration as f64 - 10.0).max(1.0));
+                !finished
+            });
+            st.save();
             Ok("已清空已看完的稍后再看".into())
         } else {
             Err(res["message"].as_str().unwrap_or("清空失败").into())
@@ -5542,6 +5655,20 @@ impl BiliClient {
             }
         }
 
+        // Only expose WebView2/hls.js-playable HLS lines when available (prevents FLV black-screen!)
+        let has_hls = lines.iter().any(|l| l.protocol == "hls");
+        if has_hls {
+            lines.retain(|l| l.protocol == "hls");
+            for (idx, l) in lines.iter_mut().enumerate() {
+                let proto_label = if l.name.contains("fMP4") { "HLS-fMP4" } else { "HLS" };
+                l.name = if idx == 0 {
+                    format!("主线 · {}", proto_label)
+                } else {
+                    format!("线路 {} · {}", idx + 1, proto_label)
+                };
+            }
+        }
+
         if let Some(first) = lines.first() {
             return Ok(LivePlayInfo {
                 room_id,
@@ -5554,7 +5681,26 @@ impl BiliClient {
         Err("未找到可用的直播流地址".into())
     }
 
+    async fn resolve_real_live_room_id(&self, room_id: u64) -> u64 {
+        if room_id == 0 || room_id >= 100_000 {
+            return room_id;
+        }
+        let url = format!(
+            "https://api.live.bilibili.com/room/v1/Room/get_info?room_id={}",
+            room_id
+        );
+        if let Ok(j) = self.get_json(&url).await {
+            if let Some(real) = j["data"]["room_id"].as_u64() {
+                if real > 0 {
+                    return real;
+                }
+            }
+        }
+        room_id
+    }
+
     pub async fn fetch_live_danmu_info(&self, room_id: u64) -> Result<(u64, String, String, String), String> {
+        let real_room_id = self.resolve_real_live_room_id(room_id).await;
         let uid = {
             let s = self.store.lock().await;
             s.state
@@ -5578,7 +5724,7 @@ impl BiliClient {
         let json = self
             .get_wbi_json(
                 "https://api.live.bilibili.com/xlive/web-room/v1/index/getDanmuInfo",
-                vec![("id".into(), room_id.to_string()), ("type".into(), "0".into())],
+                vec![("id".into(), real_room_id.to_string()), ("type".into(), "0".into())],
             )
             .await
             .unwrap_or(Value::Null);
@@ -5598,6 +5744,7 @@ impl BiliClient {
     }
 
     pub async fn send_live_danmaku(&self, room_id: u64, msg: &str) -> Result<String, String> {
+        let real_room_id = self.resolve_real_live_room_id(room_id).await;
         let clean = msg.trim();
         if clean.is_empty() {
             return Err("弹幕不能为空".into());
@@ -5624,7 +5771,7 @@ impl BiliClient {
                     ("mode", "1".into()),
                     ("fontsize", "25".into()),
                     ("rnd", rnd),
-                    ("roomid", room_id.to_string()),
+                    ("roomid", real_room_id.to_string()),
                     ("csrf", csrf.clone()),
                     ("csrf_token", csrf),
                 ],
@@ -5735,14 +5882,15 @@ impl BiliClient {
         if let Some(pos) = s.find("live.bilibili.com/") {
             let tail = &s[pos + "live.bilibili.com/".len()..];
             let digits: String = tail.chars().take_while(|c| c.is_ascii_digit()).collect();
-            if let Ok(room_id) = digits.parse::<u64>() {
-                if room_id > 0 {
+            if let Ok(raw_room_id) = digits.parse::<u64>() {
+                if raw_room_id > 0 {
+                    let real_room_id = self.resolve_real_live_room_id(raw_room_id).await;
                     return Ok(ResolvedInput {
                         kind: "live".into(),
                         bvid: String::new(),
                         season_id: 0,
                         ep_id: 0,
-                        room_id,
+                        room_id: real_room_id,
                         keyword: raw.trim().to_string(),
                     });
                 }
@@ -5765,6 +5913,7 @@ impl BiliClient {
         page: u32,
     ) -> Result<Vec<BangumiTimelineItem>, String> {
         let mut out = Vec::new();
+        let mut seen_seasons = std::collections::HashSet::new();
         for stype in ["media_bangumi", "media_ft"] {
             let res = self
                 .get_wbi_json(
@@ -5780,7 +5929,7 @@ impl BiliClient {
                 if let Some(arr) = json["data"]["result"].as_array() {
                     for item in arr {
                         let season_id = item["season_id"].as_u64().unwrap_or(0);
-                        if season_id == 0 {
+                        if season_id == 0 || !seen_seasons.insert(season_id) {
                             continue;
                         }
                         let raw_title = item["title"].as_str().unwrap_or("");

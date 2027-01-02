@@ -459,7 +459,7 @@ export function TopGlassDock({
               }}
               className="lg-capsule h-10 px-4 rounded-full flex items-center gap-2 transition-[width] duration-200 ease-out"
               style={{
-                width: searchFocused ? "380px" : "280px",
+                width: searchFocused ? "min(360px, 34vw)" : "min(270px, 24vw)",
               }}
             >
               <Search
@@ -612,7 +612,7 @@ export function TopGlassDock({
         {/* RIGHT FLOATING LIQUID GLASS CAPSULES: Update + Ghost + Utility Capsule + Window Controls Capsule */}
         <div
           data-tauri-drag-region
-          className="flex items-center justify-end gap-2 shrink-0 flex-1"
+          className="flex items-center justify-end gap-2 min-w-0 flex-1"
         >
           {hasUpdate && onOpenUpdate && (
             <button
@@ -877,7 +877,10 @@ export function TopGlassDock({
                               {d.kind}
                             </span>
                           </div>
-                          <div className="h-1.5 rounded-full overflow-hidden bg-black/10 dark:bg-white/10">
+                          <div
+                            className="h-1.5 rounded-full overflow-hidden"
+                            style={{ background: "var(--input-bg)" }}
+                          >
                             <div
                               className="h-full rounded-full transition-[width] duration-150"
                               style={{

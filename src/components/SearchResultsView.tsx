@@ -99,23 +99,31 @@ export function SearchResultsView({
   const [openingSeasonId, setOpeningSeasonId] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const sentinelRef = useRef<HTMLDivElement | null>(null);
+  const loadReqIdRef = useRef(0);
 
   const purifySearch = Boolean(prefs?.search_purify_enabled);
 
   const { displayedVideos, purifiedHidden } = useMemo(() => {
     let list = videos;
     let hidden = 0;
+    const exemptFollowed = prefs?.exempt_followed_ups !== false;
     if (prefs) {
       const res = purifyVideoList(list, prefs, followedMids);
       list = res.items;
       hidden += res.hiddenCount;
     }
     if (purifySearch) {
-      // Remove <180s short clips & deduplicate copycat titles, then re-rank by like-to-view quality score!
+      // Remove <120s short clips & deduplicate copycat titles (respecting followed UP exemption),
+      // then re-rank per page slice (size 20) so loading page 2+ never scrambles cards already scrolled past!
       const seenTitles = new Set<string>();
       const cleaned: VideoCard[] = [];
       for (const v of list) {
-        if (v.duration > 0 && v.duration < 120) {
+        const isExempt =
+          exemptFollowed &&
+          followedMids &&
+          v.owner_mid > 0 &&
+          followedMids.has(v.owner_mid);
+        if (!isExempt && v.duration > 0 && v.duration < 120) {
           hidden++;
           continue;
         }
@@ -123,21 +131,27 @@ export function SearchResultsView({
           .toLowerCase()
           .replace(/[\s【】[\]()（）!！?？.,，。·\-_]+/g, "")
           .slice(0, 22);
-        if (normTitle.length >= 8 && seenTitles.has(normTitle)) {
+        if (!isExempt && normTitle.length >= 8 && seenTitles.has(normTitle)) {
           hidden++;
           continue;
         }
         if (normTitle.length >= 8) seenTitles.add(normTitle);
         cleaned.push(v);
       }
-      cleaned.sort((a, b) => {
-        const ra = calcLikeRatioPct(a) ?? 0;
-        const rb = calcLikeRatioPct(b) ?? 0;
-        const scoreA = ra * Math.log10((a.views || 10) + 10);
-        const scoreB = rb * Math.log10((b.views || 10) + 10);
-        return scoreB - scoreA;
-      });
-      list = cleaned;
+      const ranked: VideoCard[] = [];
+      const PAGE_CHUNK = 20;
+      for (let i = 0; i < cleaned.length; i += PAGE_CHUNK) {
+        const slice = cleaned.slice(i, i + PAGE_CHUNK);
+        slice.sort((a, b) => {
+          const ra = calcLikeRatioPct(a) ?? 0;
+          const rb = calcLikeRatioPct(b) ?? 0;
+          const scoreA = ra * Math.log10((a.views || 10) + 10);
+          const scoreB = rb * Math.log10((b.views || 10) + 10);
+          return scoreB - scoreA;
+        });
+        ranked.push(...slice);
+      }
+      list = ranked;
     }
     return { displayedVideos: list, purifiedHidden: hidden };
   }, [videos, prefs, followedMids, purifySearch]);
@@ -145,6 +159,7 @@ export function SearchResultsView({
   const load = useCallback(
     async (pn: number, append: boolean) => {
       if (!keyword.trim()) return;
+      const reqId = ++loadReqIdRef.current;
       if (append) setLoadingMore(true);
       else {
         setLoading(true);
@@ -160,28 +175,51 @@ export function SearchResultsView({
             durationFilter,
             tidFilter,
           );
-          setVideos((prev) => (append ? [...prev, ...list] : list));
+          if (reqId !== loadReqIdRef.current) return;
+          setVideos((prev) => {
+            if (!append) return list;
+            const seen = new Set(prev.map((x) => x.bvid));
+            return [...prev, ...list.filter((x) => x.bvid && !seen.has(x.bvid))];
+          });
           setHasMore(list.length >= 10);
         } else if (tab === "bangumi") {
           const list = await api.searchBangumi(keyword, pn);
-          setBangumis((prev) => (append ? [...prev, ...list] : list));
+          if (reqId !== loadReqIdRef.current) return;
+          setBangumis((prev) => {
+            if (!append) return list;
+            const seen = new Set(prev.map((x) => x.season_id));
+            return [...prev, ...list.filter((x) => !seen.has(x.season_id))];
+          });
           setHasMore(list.length >= 10);
         } else if (tab === "live") {
           const list = await api.searchLive(keyword, pn);
-          setLives((prev) => (append ? [...prev, ...list] : list));
+          if (reqId !== loadReqIdRef.current) return;
+          setLives((prev) => {
+            if (!append) return list;
+            const seen = new Set(prev.map((x) => x.room_id));
+            return [...prev, ...list.filter((x) => !seen.has(x.room_id))];
+          });
           setHasMore(list.length >= 10);
         } else {
           const list = await api.searchUsers(keyword, pn);
-          setUsers((prev) => (append ? [...prev, ...list] : list));
+          if (reqId !== loadReqIdRef.current) return;
+          setUsers((prev) => {
+            if (!append) return list;
+            const seen = new Set(prev.map((x) => x.mid));
+            return [...prev, ...list.filter((x) => !seen.has(x.mid))];
+          });
           setHasMore(list.length >= 10);
         }
         setPage(pn);
       } catch (e) {
+        if (reqId !== loadReqIdRef.current) return;
         setError(String(e));
         setHasMore(false);
       } finally {
-        setLoading(false);
-        setLoadingMore(false);
+        if (reqId === loadReqIdRef.current) {
+          setLoading(false);
+          setLoadingMore(false);
+        }
       }
     },
     [keyword, tab, order, durationFilter, tidFilter],
@@ -371,6 +409,8 @@ export function SearchResultsView({
           videos={displayedVideos}
           loading={loading}
           error={error}
+          gridCols={prefs?.grid_columns}
+          hoverVideoPreview={prefs?.hover_video_preview !== false}
           purifiedHiddenCount={purifiedHidden}
           onResetPurify={
             onUpdatePrefs
@@ -386,6 +426,9 @@ export function SearchResultsView({
                   })
               : undefined
           }
+          onFreshBatch={
+            !loading && hasMore ? () => load(page + 1, true) : () => load(1, false)
+          }
           blockedUpMids={blockedUpMids}
           blockedKeywords={blockedKeywords}
           onPlayVideo={onPlayVideo}
@@ -396,9 +439,7 @@ export function SearchResultsView({
           onBlockUp={onBlockUp}
           onRetry={() => load(1, false)}
           onLoadMore={
-            !loading && hasMore && videos.length > 0
-              ? () => load(page + 1, true)
-              : undefined
+            !loading && hasMore ? () => load(page + 1, true) : undefined
           }
           loadingMore={loadingMore}
         />
@@ -412,6 +453,18 @@ export function SearchResultsView({
                 style={{ background: "var(--skeleton)" }}
               />
             ))}
+          </div>
+        ) : error && bangumis.length === 0 ? (
+          <div className="py-24 text-center space-y-3">
+            <div className="text-[13.5px]" style={{ color: "var(--fg-secondary)" }}>
+              {error}
+            </div>
+            <button
+              onClick={() => load(1, false)}
+              className="lg-surface h-9 px-4 rounded-full text-[12.5px] pressable"
+            >
+              重试
+            </button>
           </div>
         ) : bangumis.length === 0 ? (
           <div
@@ -507,6 +560,18 @@ export function SearchResultsView({
                 style={{ background: "var(--skeleton)" }}
               />
             ))}
+          </div>
+        ) : error && lives.length === 0 ? (
+          <div className="py-24 text-center space-y-3">
+            <div className="text-[13.5px]" style={{ color: "var(--fg-secondary)" }}>
+              {error}
+            </div>
+            <button
+              onClick={() => load(1, false)}
+              className="lg-surface h-9 px-4 rounded-full text-[12.5px] pressable"
+            >
+              重试
+            </button>
           </div>
         ) : lives.length === 0 ? (
           <div
@@ -604,6 +669,18 @@ export function SearchResultsView({
               style={{ background: "var(--skeleton)" }}
             />
           ))}
+        </div>
+      ) : error && users.length === 0 ? (
+        <div className="py-24 text-center space-y-3">
+          <div className="text-[13.5px]" style={{ color: "var(--fg-secondary)" }}>
+            {error}
+          </div>
+          <button
+            onClick={() => load(1, false)}
+            className="lg-surface h-9 px-4 rounded-full text-[12.5px] pressable"
+          >
+            重试
+          </button>
         </div>
       ) : users.length === 0 ? (
         <div

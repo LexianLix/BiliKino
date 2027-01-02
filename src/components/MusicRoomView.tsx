@@ -108,12 +108,31 @@ export function MusicRoomView({
     [],
   );
   const [rightTab, setRightTab] = useState<"lyrics" | "queue" | "eq">("queue");
+  const userPickedTabRef = useRef(false);
   const [lyrics, setLyrics] = useState<SubtitleCue[]>([]);
   const activeLyricRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
+    if (!open) {
+      userPickedTabRef.current = false;
+      return;
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [open, onClose]);
+
+  useEffect(() => {
     const el = audioRef.current;
     if (!el || !open) return;
+    setCurTime(0);
+    setDur(0);
     const sync = () => {
       setCurTime(el.currentTime || 0);
       setDur(Number.isFinite(el.duration) ? el.duration : 0);
@@ -130,6 +149,7 @@ export function MusicRoomView({
   useEffect(() => {
     const el = audioRef.current;
     if (!el) return;
+    el.muted = muted;
     el.volume = muted ? 0 : vol;
   }, [audioRef, vol, muted]);
 
@@ -144,7 +164,9 @@ export function MusicRoomView({
       .then((cues) => {
         if (!alive) return;
         setLyrics(cues);
-        if (cues.length > 0) setRightTab("lyrics");
+        if (cues.length > 0 && !userPickedTabRef.current) {
+          setRightTab("lyrics");
+        }
       })
       .catch(() => {});
     return () => {
@@ -178,6 +200,7 @@ export function MusicRoomView({
     <AnimatePresence>
       {open && track && (
         <motion.div
+          data-bilikino-modal="true"
           initial={{ opacity: 0, y: 24 }}
           animate={{ opacity: 1, y: 0 }}
           exit={{ opacity: 0, y: 20 }}
@@ -442,7 +465,10 @@ export function MusicRoomView({
             <div className="lg-cinema-drawer h-[68vh] rounded-[28px] p-4 flex flex-col min-h-0">
               <div className="p-1 rounded-full bg-white/10 grid grid-cols-3 gap-1 text-[12px] shrink-0 mb-3">
                 <button
-                  onClick={() => setRightTab("lyrics")}
+                  onClick={() => {
+                    userPickedTabRef.current = true;
+                    setRightTab("lyrics");
+                  }}
                   className="h-8 rounded-full flex items-center justify-center gap-1.5 font-medium pressable"
                   style={{
                     background:
@@ -454,7 +480,10 @@ export function MusicRoomView({
                   <Mic2 size={13} /> 歌词 ({lyrics.length})
                 </button>
                 <button
-                  onClick={() => setRightTab("queue")}
+                  onClick={() => {
+                    userPickedTabRef.current = true;
+                    setRightTab("queue");
+                  }}
                   className="h-8 rounded-full flex items-center justify-center gap-1.5 font-medium pressable"
                   style={{
                     background:
@@ -466,7 +495,10 @@ export function MusicRoomView({
                   <ListMusic size={13} /> 队列 ({queue.length})
                 </button>
                 <button
-                  onClick={() => setRightTab("eq")}
+                  onClick={() => {
+                    userPickedTabRef.current = true;
+                    setRightTab("eq");
+                  }}
                   className="h-8 rounded-full flex items-center justify-center gap-1.5 font-medium pressable"
                   style={{
                     background:

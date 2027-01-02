@@ -174,7 +174,18 @@ impl BiliClient {
     ) -> CommentVisibilityResult {
         // 1. Sub-reply path: query public sub-reply list under `root` without any cookies.
         if let Some(root_id) = root.filter(|&r| r > 0 && r != rpid) {
-            for pn in 1..=3 {
+            let mut pages_to_check: Vec<u32> = vec![1];
+            let mut total_count: u64 = 0;
+            let mut saw_sub_ok = false;
+            let mut saw_sub_limit = false;
+            let mut checked = std::collections::HashSet::new();
+            let mut idx = 0;
+            while idx < pages_to_check.len() {
+                let pn = pages_to_check[idx];
+                idx += 1;
+                if !checked.insert(pn) {
+                    continue;
+                }
                 let url = format!(
                     "https://api.bilibili.com/x/v2/reply/reply?type=1&oid={}&root={}&pn={}&ps=20",
                     oid, root_id, pn
@@ -183,6 +194,7 @@ impl BiliClient {
                     if let Ok(json) = resp.json::<Value>().await {
                         let code = json["code"].as_i64().unwrap_or(-1);
                         if code == 0 {
+                            saw_sub_ok = true;
                             if contains_rpid_in_replies(json["data"]["replies"].as_array(), rpid) {
                                 return CommentVisibilityResult {
                                     status: "visible".into(),
@@ -190,27 +202,53 @@ impl BiliClient {
                                     checked_at,
                                 };
                             }
-                            let count = json["data"]["replies"]
-                                .as_array()
-                                .map(|a| a.len())
-                                .unwrap_or(0);
-                            if count < 20 {
-                                return CommentVisibilityResult {
-                                    status: "shadow_hidden".into(),
-                                    detail: "无 Cookie 游客视角未检索到该楼中楼，疑似已被阿瓦隆折叠或仅自己可见".into(),
-                                    checked_at,
-                                };
+                            if pn == 1 {
+                                total_count = json["data"]["page"]["count"].as_u64().unwrap_or(0);
+                                let total_pages = total_count.div_ceil(20).max(1) as u32;
+                                // Check last 2 pages first (newest sub-replies live at tail) + page 2..3
+                                if total_pages >= 2 {
+                                    pages_to_check.push(total_pages);
+                                }
+                                if total_pages >= 3 {
+                                    pages_to_check.push(total_pages - 1);
+                                }
+                                if (2..=5).contains(&total_pages) {
+                                    for p in 2..=total_pages {
+                                        pages_to_check.push(p);
+                                    }
+                                }
                             }
-                        } else if code == 12022 {
+                        } else if code == 12022 || code == 12002 {
                             return CommentVisibilityResult {
                                 status: "shadow_hidden".into(),
-                                detail: "游客视角返回评论不可见（12022），疑似已被吞评或删除".into(),
+                                detail: "游客视角返回楼中楼不可见（12022），疑似已被吞评或删除".into(),
                                 checked_at,
                             };
+                        } else if code == -352 || code == -412 || code == -403 {
+                            saw_sub_limit = true;
                         }
                     }
                 }
             }
+            if saw_sub_limit {
+                return CommentVisibilityResult {
+                    status: "uncertain".into(),
+                    detail: "B站游客接口临时限流，请 10 秒后重试检测".into(),
+                    checked_at,
+                };
+            }
+            if saw_sub_ok && total_count <= 100 {
+                return CommentVisibilityResult {
+                    status: "shadow_hidden".into(),
+                    detail: "无 Cookie 游客视角未检索到该楼中楼，疑似已被阿瓦隆折叠或仅自己可见".into(),
+                    checked_at,
+                };
+            }
+            return CommentVisibilityResult {
+                status: "uncertain".into(),
+                detail: "该楼中楼总条数较多，抽检首尾页未命中，暂无法断定是否被折叠".into(),
+                checked_at,
+            };
         }
 
         // 2. Primary top-level check: Bilibili's public `/x/v2/reply/jump` anchors directly to `rpid`
@@ -218,7 +256,7 @@ impl BiliClient {
             "https://api.bilibili.com/x/v2/reply/jump?type=1&oid={}&rpid={}&plat=1",
             oid, rpid
         );
-        let mut saw_valid_empty = false;
+        let mut saw_jump_empty = false;
         let mut saw_rate_limit = false;
 
         if let Ok(resp) = guest.get(&jump_url).send().await {
@@ -227,7 +265,9 @@ impl BiliClient {
                 if code == 0 {
                     if contains_rpid_in_replies(json["data"]["replies"].as_array(), rpid)
                         || contains_rpid_in_replies(json["data"]["top_replies"].as_array(), rpid)
+                        || contains_rpid_in_replies(json["data"]["root"]["replies"].as_array(), rpid)
                         || json["data"]["root"]["rpid"].as_u64() == Some(rpid)
+                        || json["data"]["reply"]["rpid"].as_u64() == Some(rpid)
                     {
                         return CommentVisibilityResult {
                             status: "visible".into(),
@@ -235,7 +275,7 @@ impl BiliClient {
                             checked_at,
                         };
                     }
-                    saw_valid_empty = true;
+                    saw_jump_empty = true;
                 } else if code == 12022 || code == 12002 {
                     return CommentVisibilityResult {
                         status: "shadow_hidden".into(),
@@ -249,6 +289,7 @@ impl BiliClient {
         }
 
         // 3. Fallback check: public newest replies page (`/x/v2/reply?type=1&oid=...&sort=0`)
+        // Note: only confirms VISIBLE (absence from top 20 newest does NOT prove an older comment is hidden!)
         let list_url = format!(
             "https://api.bilibili.com/x/v2/reply?type=1&oid={}&pn=1&ps=20&sort=0",
             oid
@@ -266,23 +307,22 @@ impl BiliClient {
                             checked_at,
                         };
                     }
-                    saw_valid_empty = true;
                 } else if code == -352 || code == -412 || code == -403 {
                     saw_rate_limit = true;
                 }
             }
         }
 
-        if saw_valid_empty {
-            CommentVisibilityResult {
-                status: "shadow_hidden".into(),
-                detail: "无 Cookie 游客视角复检仍未找到该评论，疑似被阿瓦隆隐性折叠（仅自己可见）或审核中".into(),
-                checked_at,
-            }
-        } else if saw_rate_limit {
+        if saw_rate_limit {
             CommentVisibilityResult {
                 status: "uncertain".into(),
                 detail: "B站游客接口临时限流，请 10 秒后重试检测".into(),
+                checked_at,
+            }
+        } else if saw_jump_empty {
+            CommentVisibilityResult {
+                status: "shadow_hidden".into(),
+                detail: "无 Cookie 游客视角定位未找到该评论，疑似被阿瓦隆隐性折叠（仅自己可见）或审核中".into(),
                 checked_at,
             }
         } else {
@@ -376,16 +416,28 @@ impl BiliClient {
         for folder in folders.iter().take(24) {
             folders_scanned += 1;
             let mut batch: Vec<FavSnapshotItem> = Vec::new();
-            let mut invalid_bvids: Vec<(String, u64, String, String)> = Vec::new();
+            let mut invalid_bvids: Vec<(String, u64, String, u64, String, String, u64)> = Vec::new();
 
             for pn in 1..=15u32 {
                 let url = format!(
                     "https://api.bilibili.com/x/v3/fav/resource/list?media_id={}&pn={}&ps=20",
                     folder.id, pn
                 );
-                let Ok(json) = self.get_json(&url).await else {
-                    break;
+                let mut json = match self.get_json(&url).await {
+                    Ok(j) => j,
+                    Err(_) => break,
                 };
+                if json["code"].as_i64() != Some(0) {
+                    // Collected UGC season fallback (type=21)
+                    let season_url = format!(
+                        "https://api.bilibili.com/x/space/fav/season/list?season_id={}&pn={}&ps=20",
+                        folder.id, pn
+                    );
+                    match self.get_json(&season_url).await {
+                        Ok(sj) if sj["code"].as_i64() == Some(0) => json = sj,
+                        _ => break,
+                    }
+                }
                 let has_more = json["data"]["has_more"].as_bool().unwrap_or(false);
                 if let Some(medias) = json["data"]["medias"].as_array() {
                     for m in medias {
@@ -405,7 +457,9 @@ impl BiliClient {
                         let is_invalid = attr != 0 || title == "已失效视频" || title.trim().is_empty();
                         if is_invalid {
                             invalid_detected += 1;
-                            invalid_bvids.push((bvid, aid, owner_name, intro));
+                            invalid_bvids.push((
+                                bvid, aid, owner_name, owner_mid, raw_cover, intro, duration,
+                            ));
                         } else {
                             items_snapshotted += 1;
                             batch.push(FavSnapshotItem {
@@ -433,26 +487,34 @@ impl BiliClient {
 
             let mut store = self.store.lock().await;
             store.upsert_fav_snapshots(batch);
-            for (bvid, aid, owner_name, intro) in invalid_bvids {
+            for (bvid, aid, owner_name, owner_mid, raw_cover, intro, duration) in invalid_bvids {
                 if let Some(existing) = store.state.fav_snapshots.get_mut(&bvid) {
                     existing.invalid = true;
                     existing.folder_id = folder.id;
                     if existing.folder_title.is_empty() {
                         existing.folder_title = folder.title.clone();
                     }
+                    if existing.owner_mid == 0 && owner_mid > 0 {
+                        existing.owner_mid = owner_mid;
+                    }
+                    if existing.cover.is_empty() && !raw_cover.is_empty() {
+                        existing.cover = raw_cover;
+                    }
+                    if existing.duration == 0 && duration > 0 {
+                        existing.duration = duration;
+                    }
                 } else {
-                    // Still record the placeholder with whatever clues Bilibili returned
                     store.state.fav_snapshots.insert(
                         bvid.clone(),
                         FavSnapshotItem {
                             bvid,
                             aid,
                             title: "已失效视频".into(),
-                            cover: String::new(),
+                            cover: raw_cover,
                             owner_name,
-                            owner_mid: 0,
+                            owner_mid,
                             intro,
-                            duration: 0,
+                            duration,
                             folder_id: folder.id,
                             folder_title: folder.title.clone(),
                             captured_at: ts,
@@ -596,7 +658,9 @@ impl BiliClient {
             return Err("本地收藏夹快照为空，请先浏览收藏夹或点击「全量备份快照」".into());
         }
 
-        let dl = dirs::download_dir().unwrap_or_else(|| std::path::PathBuf::from("."));
+        let dl = dirs::download_dir()
+            .unwrap_or_else(|| std::path::PathBuf::from("."))
+            .join("BiliKino");
         let _ = std::fs::create_dir_all(&dl);
         let ts = now_secs();
 
@@ -631,6 +695,15 @@ impl BiliClient {
     pub async fn record_sponsor_saved(&self, seconds: u64) -> SponsorStats {
         let mut store = self.store.lock().await;
         let (total_saved_seconds, total_skipped_count) = store.record_sponsor_saved(seconds);
+        SponsorStats {
+            total_saved_seconds,
+            total_skipped_count,
+        }
+    }
+
+    pub async fn revert_sponsor_saved(&self, seconds: u64) -> SponsorStats {
+        let mut store = self.store.lock().await;
+        let (total_saved_seconds, total_skipped_count) = store.revert_sponsor_saved(seconds);
         SponsorStats {
             total_saved_seconds,
             total_skipped_count,
@@ -677,7 +750,9 @@ impl BiliClient {
         };
         let json = serde_json::to_string_pretty(&report)
             .map_err(|e| format!("生成诊断报告失败: {}", e))?;
-        let dl = dirs::download_dir().unwrap_or_else(|| std::path::PathBuf::from("."));
+        let dl = dirs::download_dir()
+            .unwrap_or_else(|| std::path::PathBuf::from("."))
+            .join("BiliKino");
         let _ = std::fs::create_dir_all(&dl);
         let path = dl.join(format!(
             "BiliKino_Diagnostic_v{}_{}.json",

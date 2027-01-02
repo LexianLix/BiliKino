@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Sparkles,
   Sliders,
@@ -478,20 +478,33 @@ export function ClipGifStudioBar({
   const [busy, setBusy] = useState<null | "gif" | "webm">(null);
   const [progress, setProgress] = useState(0);
 
+  useEffect(() => {
+    setStartSec(Math.max(0, currentTime));
+    setEndSec(Math.min(duration || currentTime + 5, currentTime + 4.5));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [title]);
+
   const clipSpan = Math.max(0.5, endSec - startSec);
 
   const waitSeeked = (el: HTMLVideoElement, target: number) =>
     new Promise<void>((resolve) => {
+      if (Math.abs(el.currentTime - target) < 0.04 && el.readyState >= 2) {
+        requestAnimationFrame(() => resolve());
+        return;
+      }
       let done = false;
       const finish = () => {
         if (done) return;
         done = true;
-        el.removeEventListener("seeked", finish);
+        el.removeEventListener("seeked", onSeeked);
         resolve();
       };
-      el.addEventListener("seeked", finish, { once: true });
+      const onSeeked = () => {
+        requestAnimationFrame(finish);
+      };
+      el.addEventListener("seeked", onSeeked, { once: true });
       el.currentTime = target;
-      window.setTimeout(finish, 450);
+      window.setTimeout(finish, 600);
     });
 
   const handleExportGif = async () => {
@@ -570,9 +583,11 @@ export function ClipGifStudioBar({
     setBusy("webm");
     setProgress(8);
     const prevTime = el.currentTime;
+    const wasPlaying = !el.paused;
+    let stream: MediaStream | null = null;
     try {
       await waitSeeked(el, startSec);
-      const stream = el.captureStream();
+      stream = el.captureStream();
       const mime = MediaRecorder.isTypeSupported("video/webm;codecs=vp9,opus")
         ? "video/webm;codecs=vp9,opus"
         : "video/webm";
@@ -587,19 +602,27 @@ export function ClipGifStudioBar({
 
       rec.start(200);
       await el.play();
-      const started = performance.now();
+      const startedWall = performance.now();
+      const maxWallSec = clampedSpan * 2.5 + 4;
       await new Promise<void>((resolve) => {
         const tick = window.setInterval(() => {
-          const elapsed = (performance.now() - started) / 1000;
-          setProgress(Math.min(92, Math.round(10 + (elapsed / clampedSpan) * 82)));
-          if (elapsed >= clampedSpan || el.ended) {
+          const mediaElapsed = Math.max(0, el.currentTime - startSec);
+          const wallElapsed = (performance.now() - startedWall) / 1000;
+          setProgress(
+            Math.min(92, Math.round(10 + (mediaElapsed / clampedSpan) * 82)),
+          );
+          if (
+            mediaElapsed >= clampedSpan ||
+            wallElapsed >= maxWallSec ||
+            el.ended
+          ) {
             window.clearInterval(tick);
             resolve();
           }
         }, 120);
       });
       el.pause();
-      rec.stop();
+      if (rec.state !== "inactive") rec.stop();
       const blob = await donePromise;
       const arr = new Uint8Array(await blob.arrayBuffer());
       const b64 = uint8ArrayToBase64(arr);
@@ -621,7 +644,9 @@ export function ClipGifStudioBar({
     } catch (e) {
       toast.error(`剪辑片段失败: ${String(e)}`);
     } finally {
+      stream?.getTracks().forEach((tr) => tr.stop());
       el.currentTime = prevTime;
+      if (wasPlaying) el.play().catch(() => {});
       setBusy(null);
       setProgress(0);
     }
@@ -671,16 +696,25 @@ export function ClipGifStudioBar({
           设为 B 终点 ({formatDuration(currentTime)})
         </button>
 
-        <label className="flex items-center gap-1.5 text-[11.5px] cursor-pointer ml-1">
-          <input
-            type="checkbox"
-            checked={copyClip}
-            onChange={(e) => setCopyClip(e.target.checked)}
-            className="accent-[#00aeec]"
-          />
+        <button
+          type="button"
+          onClick={() => setCopyClip((v) => !v)}
+          className="flex items-center gap-1.5 text-[11.5px] ml-1 pressable"
+          style={{ color: "var(--fg-secondary)" }}
+        >
+          <span
+            className="w-4 h-4 rounded-[5px] flex items-center justify-center transition-colors"
+            style={{
+              background: copyClip ? "var(--surface-active)" : "var(--input-bg)",
+              color: copyClip ? "var(--surface-active-fg)" : "transparent",
+              border: copyClip ? "none" : "1px solid var(--divider)",
+            }}
+          >
+            <Check size={10.5} strokeWidth={3} />
+          </span>
           <Copy size={12} />
           <span>导出后复制文件（Ctrl+V 发群）</span>
-        </label>
+        </button>
 
         <div className="flex items-center gap-1.5 ml-auto">
           <button

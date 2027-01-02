@@ -597,13 +597,22 @@ impl BiliClient {
         } else {
             target_lang.trim()
         };
+        // Content fingerprint prevents equal-length different subtitle tracks from colliding in cache
+        let mut sig: u64 = 0xcbf29ce484222325;
+        for c in cues.iter().take(8).chain(cues.iter().rev().take(4)) {
+            for b in c.content.as_bytes() {
+                sig ^= *b as u64;
+                sig = sig.wrapping_mul(0x100000001b3);
+            }
+        }
         let cache_key = format!(
-            "{}_{}_{}.json",
+            "{}_{}_{}_{:016x}.json",
             bvid.chars()
                 .filter(|c| c.is_ascii_alphanumeric())
                 .collect::<String>(),
             cid,
-            lang.replace(['/', '\\', ':', '.'], "_")
+            lang.replace(['/', '\\', ':', '.'], "_"),
+            sig
         );
         let cache_path = StateStore::sub_cache_dir().join(cache_key);
         if let Ok(raw) = std::fs::read_to_string(&cache_path) {
@@ -625,9 +634,10 @@ impl BiliClient {
 
         let mut translated_texts: Vec<String> = vec![String::new(); cues.len()];
 
-        // Mode A: User-configured OpenAI-compatible AI model (highest translation quality)
+        // Mode A: User-configured OpenAI-compatible AI model (including keyless local Ollama/LM Studio)
+        let is_local_ai = ai_base.contains("localhost") || ai_base.contains("127.0.0.1");
         let mut used_ai = false;
-        if !ai_key.is_empty() && !ai_base.is_empty() {
+        if !ai_base.is_empty() && (!ai_key.is_empty() || is_local_ai) {
             used_ai = true;
             let endpoint = if ai_base.ends_with("/chat/completions") {
                 ai_base.clone()
@@ -661,13 +671,11 @@ impl BiliClient {
                         }
                     ]
                 });
-                let res = self
-                    .http
-                    .post(&endpoint)
-                    .header(header::AUTHORIZATION, format!("Bearer {}", ai_key))
-                    .json(&body)
-                    .send()
-                    .await;
+                let mut req = self.http.post(&endpoint).json(&body);
+                if !ai_key.is_empty() {
+                    req = req.header(header::AUTHORIZATION, format!("Bearer {}", ai_key));
+                }
+                let res = req.send().await;
                 if let Ok(r) = res {
                     if let Ok(v) = r.json::<Value>().await {
                         if let Some(txt) = v["choices"][0]["message"]["content"].as_str() {
@@ -930,6 +938,15 @@ impl BiliClient {
             }
         }
 
+        // Consistent minute rounding: any non-zero session counts as at least 1 min
+        let to_mins = |secs: u64| -> u64 {
+            if secs == 0 {
+                0
+            } else {
+                secs.div_ceil(60)
+            }
+        };
+
         // 84-day (12-week) heatmap
         let mut heatmap = Vec::with_capacity(84);
         for offset in (0..84).rev() {
@@ -937,7 +954,7 @@ impl BiliClient {
             let (secs, cnt) = day_map.get(&dstr).copied().unwrap_or((0, 0));
             heatmap.push(DailyHeatPoint {
                 date: dstr,
-                minutes: secs / 60,
+                minutes: to_mins(secs),
                 count: cnt,
             });
         }
@@ -961,7 +978,7 @@ impl BiliClient {
             .map(|(name, (mid, secs, count))| TopUpStat {
                 mid,
                 name,
-                minutes: (secs / 60).max(1),
+                minutes: to_mins(secs).max(1),
                 count,
             })
             .collect();
@@ -972,7 +989,7 @@ impl BiliClient {
             .into_iter()
             .map(|(tag, (secs, count))| TopTagStat {
                 tag,
-                minutes: (secs / 60).max(1),
+                minutes: to_mins(secs).max(1),
                 count,
             })
             .collect();
@@ -980,13 +997,13 @@ impl BiliClient {
         top_tags.truncate(6);
 
         WatchAnalyticsSummary {
-            today_minutes: today_secs / 60,
-            week_minutes: week_secs / 60,
-            month_minutes: month_secs / 60,
-            total_minutes: total_secs / 60,
+            today_minutes: to_mins(today_secs),
+            week_minutes: to_mins(week_secs),
+            month_minutes: to_mins(month_secs),
+            total_minutes: to_mins(total_secs),
             total_videos: unique_bvids.len() as u64,
             streak_days,
-            hourly_minutes: hourly_secs.into_iter().map(|s| s / 60).collect(),
+            hourly_minutes: hourly_secs.into_iter().map(to_mins).collect(),
             heatmap,
             top_ups,
             top_tags,

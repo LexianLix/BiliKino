@@ -106,6 +106,7 @@ export const DanmakuHistoryControl = memo(function DanmakuHistoryControl({
               type="month"
               value={month}
               onChange={(e) => setMonth(e.target.value)}
+              style={{ colorScheme: "dark" }}
               className="flex-1 h-7 px-2 rounded-lg text-[11px] bg-white/12 text-white outline-none"
             />
           </div>

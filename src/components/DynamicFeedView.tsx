@@ -112,12 +112,25 @@ export function DynamicFeedView({
   const [repostBoost, setRepostBoost] = useState<Record<string, number>>({});
 
   const sentinelRef = useRef<HTMLDivElement | null>(null);
+  const loadReqIdRef = useRef(0);
+  const [isWideGrid, setIsWideGrid] = useState(() =>
+    typeof window !== "undefined" ? window.innerWidth >= 1280 : true,
+  );
+
+  useEffect(() => {
+    const mq = window.matchMedia("(min-width: 1280px)");
+    const onChange = () => setIsWideGrid(mq.matches);
+    onChange();
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
 
   useEffect(() => {
     setSelectedUpMid(hostMid);
   }, [hostMid]);
 
   const effectiveMid = hostMid ?? selectedUpMid;
+  const effectiveFilter: DynamicFilter = effectiveMid ? "all" : filter;
 
   const filteredUps = useMemo(() => {
     const q = upSearch.trim().toLowerCase();
@@ -134,7 +147,14 @@ export function DynamicFeedView({
     const adPatterns = ["互动抽奖", "预约直播抽奖", "专属优惠券", "领券下单", "拼多多百亿补贴"];
     return posts.filter((p) => {
       if (midSet && p.author_mid > 0 && midSet.has(p.author_mid)) return false;
-      const corpus = `${p.text} ${p.extra_title} ${p.video?.title || ""}`.toLowerCase();
+      const cardsText = (p.extra_cards || [])
+        .map((c) => `${c.title} ${c.desc}`)
+        .join(" ");
+      const originText = p.origin
+        ? `${p.origin.text} ${p.origin.extra_title} ${p.origin.video?.title || ""}`
+        : "";
+      const corpus =
+        `${p.text} ${p.extra_title} ${p.extra_desc} ${cardsText} ${p.video?.title || ""} ${originText}`.toLowerCase();
       if (hideDynamicAds && adPatterns.some((ad) => corpus.includes(ad))) {
         return false;
       }
@@ -147,6 +167,7 @@ export function DynamicFeedView({
 
   const load = useCallback(
     async (append = false, nextOff = "") => {
+      const reqId = ++loadReqIdRef.current;
       if (append) setLoadingMore(true);
       else {
         setLoading(true);
@@ -154,10 +175,11 @@ export function DynamicFeedView({
       }
       try {
         const [list, off] = await api.getDynamicFeed(
-          filter,
+          effectiveFilter,
           append ? nextOff : null,
           effectiveMid,
         );
+        if (reqId !== loadReqIdRef.current) return;
         setPosts((prev) => {
           if (!append) return list;
           const seen = new Set(prev.map((p) => p.id_str));
@@ -165,13 +187,16 @@ export function DynamicFeedView({
         });
         setOffset(off);
       } catch (e) {
+        if (reqId !== loadReqIdRef.current) return;
         if (!append) setError(String(e));
       } finally {
-        setLoading(false);
-        setLoadingMore(false);
+        if (reqId === loadReqIdRef.current) {
+          setLoading(false);
+          setLoadingMore(false);
+        }
       }
     },
-    [filter, effectiveMid],
+    [effectiveFilter, effectiveMid],
   );
 
   useEffect(() => {
@@ -306,8 +331,10 @@ export function DynamicFeedView({
     }
     setOpenCommentId(post.id_str);
     if (postComments[post.id_str]) return;
-    const oid = Number(post.comment_id_str || post.video?.aid || 0);
-    if (!oid) return;
+    const oid = (
+      post.comment_id_str || (post.video?.aid ? String(post.video.aid) : "")
+    ).trim();
+    if (!oid || oid === "0") return;
     setLoadingCommentId(post.id_str);
     try {
       const list = await api.getCommentsGeneric(oid, post.comment_type || 17, 1, 3);
@@ -322,8 +349,10 @@ export function DynamicFeedView({
   const handlePostDynamicComment = async (post: DynamicPost, e: React.FormEvent) => {
     e.preventDefault();
     const text = (commentDraft[post.id_str] || "").trim();
-    const oid = Number(post.comment_id_str || post.video?.aid || 0);
-    if (!text || !oid) return;
+    const oid = (
+      post.comment_id_str || (post.video?.aid ? String(post.video.aid) : "")
+    ).trim();
+    if (!text || !oid || oid === "0") return;
     try {
       await api.postCommentGeneric(oid, post.comment_type || 17, text);
       toast.success("动态评论已发布");
@@ -338,8 +367,10 @@ export function DynamicFeedView({
   };
 
   const handleLikeDynamicComment = async (post: DynamicPost, rpid: number) => {
-    const oid = Number(post.comment_id_str || post.video?.aid || 0);
-    if (!oid) return;
+    const oid = (
+      post.comment_id_str || (post.video?.aid ? String(post.video.aid) : "")
+    ).trim();
+    if (!oid || oid === "0") return;
     const wasLiked = likedCommentRpids.has(rpid);
     try {
       await api.actionLikeCommentGeneric(oid, post.comment_type || 17, rpid, !wasLiked);
@@ -927,7 +958,7 @@ export function DynamicFeedView({
     >
       {/* LEFT STICKY LIQUID GLASS FOLLOWED UP RAIL (Zero wasted horizontal whitespace!) */}
       {!hostMid && (
-        <aside className="lg-rail rounded-[24px] p-3.5 space-y-2.5 lg:sticky lg:top-2">
+        <aside className="lg-rail rounded-[24px] p-3.5 space-y-2.5 lg:sticky lg:top-[74px]">
           <div
             className="relative z-10 h-8.5 px-2.5 rounded-full flex items-center gap-1.5"
             style={{ background: "var(--input-bg)" }}
@@ -1092,12 +1123,15 @@ export function DynamicFeedView({
               />
             ))}
           </div>
-        ) : posts.length === 0 ? (
+        ) : visiblePosts.length === 0 ? (
           <div
             className="py-24 text-center text-[13.5px]"
             style={{ color: "var(--fg-muted)" }}
           >
-            {error || "暂无更多动态内容"}
+            {error ||
+              (posts.length > 0
+                ? "当前动态已全部被屏蔽或广告过滤规则隐藏"
+                : "暂无更多动态内容")}
           </div>
         ) : isVideoGridMode ? (
           /* Full-Width 3/4-Column Borderless Video Card Grid for 视频投稿 / 番剧更新 */
@@ -1235,45 +1269,65 @@ export function DynamicFeedView({
                       color: "var(--fg-secondary)",
                     }}
                   >
-                    <button
-                      onClick={() => handleToggleLike(post)}
-                      className="flex items-center gap-1.5 hover:text-[var(--accent)] pressable"
-                      style={{ color: isLiked ? "var(--accent)" : undefined }}
-                    >
-                      <ThumbsUp
-                        size={13.5}
-                        fill={isLiked ? "currentColor" : "none"}
-                      />
-                      <span>
-                        {formatCount(
-                          post.like_count + (isLiked && !post.liked ? 1 : 0),
-                        ) || "点赞"}
-                      </span>
-                    </button>
-                    <button
-                      onClick={() => handleToggleComments(post)}
-                      className="flex items-center gap-1.5 hover:text-[var(--brand)] pressable"
-                      style={{ color: commentsOpen ? "var(--brand)" : undefined }}
-                    >
-                      <MessageCircle size={13.5} />
-                      <span>{formatCount(post.comment_count) || "评论"}</span>
-                    </button>
-                    <button
-                      onClick={() =>
-                        setRepostOpenId((cur) =>
-                          cur === post.id_str ? null : post.id_str,
-                        )
-                      }
-                      className="flex items-center gap-1.5 hover:text-[var(--brand)] pressable"
-                      style={{ color: repostOpen ? "var(--brand)" : undefined }}
-                    >
-                      <Repeat2 size={13.5} />
-                      <span>
-                        {formatCount(
-                          post.forward_count + (repostBoost[post.id_str] || 0),
-                        ) || "转发"}
-                      </span>
-                    </button>
+                    {(() => {
+                      const likeDelta = post.liked
+                        ? isLiked
+                          ? 0
+                          : -1
+                        : isLiked
+                          ? 1
+                          : 0;
+                      const likeTotal = Math.max(0, post.like_count + likeDelta);
+                      const forwardTotal =
+                        post.forward_count + (repostBoost[post.id_str] || 0);
+                      return (
+                        <>
+                          <button
+                            onClick={() => handleToggleLike(post)}
+                            className="flex items-center gap-1.5 hover:text-[var(--accent)] pressable"
+                            style={{ color: isLiked ? "var(--accent)" : undefined }}
+                          >
+                            <ThumbsUp
+                              size={13.5}
+                              fill={isLiked ? "currentColor" : "none"}
+                            />
+                            <span>
+                              {likeTotal > 0 ? formatCount(likeTotal) : "点赞"}
+                            </span>
+                          </button>
+                          <button
+                            onClick={() => handleToggleComments(post)}
+                            className="flex items-center gap-1.5 hover:text-[var(--brand)] pressable"
+                            style={{
+                              color: commentsOpen ? "var(--brand)" : undefined,
+                            }}
+                          >
+                            <MessageCircle size={13.5} />
+                            <span>
+                              {post.comment_count > 0
+                                ? formatCount(post.comment_count)
+                                : "评论"}
+                            </span>
+                          </button>
+                          <button
+                            onClick={() =>
+                              setRepostOpenId((cur) =>
+                                cur === post.id_str ? null : post.id_str,
+                              )
+                            }
+                            className="flex items-center gap-1.5 hover:text-[var(--brand)] pressable"
+                            style={{
+                              color: repostOpen ? "var(--brand)" : undefined,
+                            }}
+                          >
+                            <Repeat2 size={13.5} />
+                            <span>
+                              {forwardTotal > 0 ? formatCount(forwardTotal) : "转发"}
+                            </span>
+                          </button>
+                        </>
+                      );
+                    })()}
                   </div>
 
                   {/* Interactive Repost / Forward Composer */}
@@ -1431,20 +1485,19 @@ export function DynamicFeedView({
                 </article>
               );
             };
-            return (
-              <>
-                <div className="space-y-4 xl:hidden">
-                  {visiblePosts.map(renderPostCard)}
+            return isWideGrid ? (
+              <div className="grid grid-cols-2 gap-4 items-start">
+                <div className="space-y-4 min-w-0">
+                  {leftColPosts.map(renderPostCard)}
                 </div>
-                <div className="hidden xl:grid xl:grid-cols-2 gap-4 items-start">
-                  <div className="space-y-4 min-w-0">
-                    {leftColPosts.map(renderPostCard)}
-                  </div>
-                  <div className="space-y-4 min-w-0">
-                    {rightColPosts.map(renderPostCard)}
-                  </div>
+                <div className="space-y-4 min-w-0">
+                  {rightColPosts.map(renderPostCard)}
                 </div>
-              </>
+              </div>
+            ) : (
+              <div className="space-y-4">
+                {visiblePosts.map(renderPostCard)}
+              </div>
             );
           })()
         )}

@@ -302,7 +302,9 @@ export function CinemaPlayer({
   const clickTimerRef = useRef<number | null>(null);
   const skippedRef = useRef<Set<number>>(new Set());
   const resumeAppliedRef = useRef<boolean>(false);
+  const autoResumedEpRef = useRef<boolean>(false);
   const savedProgressRef = useRef<number>(initialTime ?? 0);
+  const latestTimeRef = useRef<number>(initialTime ?? 0);
   const pendingSeekRef = useRef<number | null>(null);
   const userPickedQnRef = useRef<boolean>(false);
 
@@ -376,6 +378,12 @@ export function CinemaPlayer({
   const [likedComments, setLikedComments] = useState<Set<number>>(new Set());
   const [expandedReplies, setExpandedReplies] = useState<
     Record<number, CommentItem[]>
+  >({});
+  const [subRepliesPage, setSubRepliesPage] = useState<Record<number, number>>(
+    {},
+  );
+  const [subRepliesHasMore, setSubRepliesHasMore] = useState<
+    Record<number, boolean>
   >({});
   const [replyingTo, setReplyingTo] = useState<{
     root: number;
@@ -561,9 +569,12 @@ export function CinemaPlayer({
       .catch(() => {});
   }, [activeBvid, activeCid]);
 
-  // Real-time Bilibili "XXX 人正在看" online watching counter
+  // Real-time Bilibili "XXX 人正在看" online watching counter (disabled in offline mode)
   useEffect(() => {
-    if (!activeBvid || !activeCid) return;
+    if (offlineBundle || !activeBvid || !activeCid) {
+      setOnlineCount("");
+      return;
+    }
     let alive = true;
     const poll = () => {
       api
@@ -577,30 +588,7 @@ export function CinemaPlayer({
       alive = false;
       window.clearInterval(id);
     };
-  }, [activeBvid, activeCid]);
-
-  // Multi-image Lightbox keyboard navigation
-  useEffect(() => {
-    if (!lightbox) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setLightbox(null);
-      else if (e.key === "ArrowLeft")
-        setLightbox((lb) =>
-          lb
-            ? {
-                ...lb,
-                index: (lb.index - 1 + lb.images.length) % lb.images.length,
-              }
-            : null,
-        );
-      else if (e.key === "ArrowRight")
-        setLightbox((lb) =>
-          lb ? { ...lb, index: (lb.index + 1) % lb.images.length } : null,
-        );
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [lightbox]);
+  }, [offlineBundle, activeBvid, activeCid]);
 
   // Automatic Infinite Scroll for Comments (Zero manual clicking!)
   useEffect(() => {
@@ -760,6 +748,7 @@ export function CinemaPlayer({
     const nextPeak =
       heatmap.peaks.find((t) => t > el.currentTime + 2.5) ?? heatmap.peaks[0];
     el.currentTime = nextPeak;
+    latestTimeRef.current = nextPeak;
     setCurrentTime(nextPeak);
     flashOsd(`跳至高能 ${formatDuration(nextPeak)}`);
   }, [heatmap.peaks, flashOsd]);
@@ -774,6 +763,7 @@ export function CinemaPlayer({
         Math.min(el.duration || duration, el.currentTime + dir * (1 / 30)),
       );
       el.currentTime = next;
+      latestTimeRef.current = next;
       setCurrentTime(next);
       flashOsd(dir > 0 ? "+1 帧" : "-1 帧");
     },
@@ -861,9 +851,12 @@ export function CinemaPlayer({
     [bangumiSeason, detail, video, activeBvid, subtitles, flashOsd],
   );
 
-  // Sync WebAudio DSP + 5-Band Parametric EQ
+  // Sync WebAudio DSP + 5-Band Parametric EQ (attaches to offline audio track when unmuxed!)
   useEffect(() => {
-    const el = videoRef.current;
+    const el =
+      offlineBundle?.audio_url && offlineAudioRef.current
+        ? offlineAudioRef.current
+        : videoRef.current;
     if (!el) return;
     const eq = prefs.eq_gains?.length === 5 ? prefs.eq_gains : ([0, 0, 0, 0, 0] as [number, number, number, number, number]);
     const hasEq = eq.some((g) => Math.abs(g) > 0.05);
@@ -874,7 +867,7 @@ export function CinemaPlayer({
     if (dspRef.current) {
       dspRef.current.attach(el, prefs.audio_profile || "normal", boost, eq);
     }
-  }, [prefs.audio_profile, prefs.volume_boost, prefs.eq_gains, playInfo?.mpd_url, playInfo?.mp4_url]);
+  }, [prefs.audio_profile, prefs.volume_boost, prefs.eq_gains, playInfo?.mpd_url, playInfo?.mp4_url, offlineBundle?.audio_url]);
 
   // Listen for live Offline Cache progress events for current video
   useEffect(() => {
@@ -904,9 +897,16 @@ export function CinemaPlayer({
     const v = videoRef.current;
     const a = offlineAudioRef.current;
     if (!offlineBundle || !offlineBundle.audio_url || !v || !a) return;
+    // Apply initial volume, mute & rate immediately before first play!
+    a.volume = v.volume;
+    a.muted = v.muted;
+    a.playbackRate = v.playbackRate;
     const onPlay = () => {
+      dspRef.current?.resume();
       a.currentTime = v.currentTime;
       a.playbackRate = v.playbackRate;
+      a.volume = v.volume;
+      a.muted = v.muted;
       a.play().catch(() => {});
     };
     const onPause = () => a.pause();
@@ -941,14 +941,19 @@ export function CinemaPlayer({
     };
   }, []);
 
-  // Load Comments helper (Hot/New + Pagination)
+  // Load Comments helper (Hot/New + Deduplicated Pagination)
   const loadComments = useCallback(
     async (oid: number, page: number, mode: 3 | 2, append: boolean) => {
       if (!oid) return;
       setLoadingComments(true);
       try {
         const list = await api.getComments(oid, page, mode);
-        setComments((prev) => (append ? [...prev, ...list] : list));
+        setComments((prev) => {
+          if (!append) return list;
+          const seen = new Set(prev.map((x) => x.rpid));
+          const fresh = list.filter((x) => !seen.has(x.rpid));
+          return [...prev, ...fresh];
+        });
         setCommentPage(page);
         setCommentsHasMore(list.length >= 10);
       } catch {
@@ -967,9 +972,16 @@ export function CinemaPlayer({
     resumeAppliedRef.current = false;
     pendingSeekRef.current = null;
     userPickedQnRef.current = false;
-    savedProgressRef.current = initialTime ?? 0;
+    if (autoResumedEpRef.current) {
+      autoResumedEpRef.current = false;
+    } else {
+      savedProgressRef.current = initialTime ?? 0;
+    }
+    latestTimeRef.current = savedProgressRef.current;
     setComments([]);
     setExpandedReplies({});
+    setSubRepliesPage({});
+    setSubRepliesHasMore({});
     setSponsors([]);
     setAiChapters([]);
     setVideoshot(null);
@@ -1074,18 +1086,31 @@ export function CinemaPlayer({
           res.ep_index < bangumiSeason.episodes.length
         ) {
           savedProgressRef.current = res.time || 0;
+          autoResumedEpRef.current = true;
           setActiveEpIdx(res.ep_index);
           toast.info(
             `已自动续播至第 ${bangumiSeason.episodes[res.ep_index].title} 话`,
           );
         } else if (res.time > 5) {
           savedProgressRef.current = res.time;
+          // If stream already mounted at 0s before getEpisodeResume returned, apply resume seek immediately
+          const el = videoRef.current;
+          if (el && resumeAppliedRef.current && el.currentTime < 3) {
+            const total = el.duration || duration;
+            if (!total || res.time < total - 12) {
+              el.currentTime = res.time;
+              latestTimeRef.current = res.time;
+              setCurrentTime(res.time);
+              toast(`已从 ${formatDuration(res.time)} 继续播放`);
+            }
+          }
         }
       })
       .catch(() => {});
     return () => {
       alive = false;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bangumiSeason]);
 
   // Reload comments when user switches Hot/Time sort
@@ -1095,7 +1120,7 @@ export function CinemaPlayer({
     }
   }, [commentMode, activeAid, loadComments]);
 
-  // Load stream (PGC or UGC) + danmaku + subtitles + videoshot
+  // Load stream (PGC or UGC) + danmaku + subtitles + videoshot (reset stale multi-P tracks cleanly!)
   useEffect(() => {
     if (offlineBundle || !activeCid) return;
     let alive = true;
@@ -1103,7 +1128,21 @@ export function CinemaPlayer({
     setStreamError(null);
     setVideoshot(null);
     setDmHistoryDate(null);
+    setDanmaku([]);
+    setSubtitles([]);
+    setSubtitleTracks([]);
+    setActiveSubtitleTrackId("");
     setTranslatedSubs([]);
+    skippedRef.current.clear();
+    setSponsorUndoBanner(null);
+
+    if (detail?.bvid && detail.owner_mid) {
+      setBiliAiSummary(null);
+      api
+        .getBiliAiSummary(detail.bvid, activeCid, detail.owner_mid)
+        .then((sum) => alive && setBiliAiSummary(sum))
+        .catch(() => {});
+    }
 
     (async () => {
       try {
@@ -1303,6 +1342,24 @@ export function CinemaPlayer({
       });
     };
 
+    const applyResumeSeek = (targetEl: HTMLVideoElement, pos: number) => {
+      if (pos <= 0.5) return;
+      if (targetEl.readyState >= 1) {
+        targetEl.currentTime = pos;
+        latestTimeRef.current = pos;
+        setCurrentTime(pos);
+      } else {
+        const onMeta = () => {
+          if (cancelled) return;
+          targetEl.currentTime = pos;
+          latestTimeRef.current = pos;
+          setCurrentTime(pos);
+          targetEl.removeEventListener("loadedmetadata", onMeta);
+        };
+        targetEl.addEventListener("loadedmetadata", onMeta);
+      }
+    };
+
     const fallbackToMp4 = () => {
       if (!playInfo.mp4_url) {
         setStreamError("当前清晰度解码失败，请切换画质或扫码登录。");
@@ -1318,7 +1375,7 @@ export function CinemaPlayer({
         dashRef.current = null;
       }
       el.src = playInfo.mp4_url;
-      el.currentTime = resumeAt;
+      applyResumeSeek(el, resumeAt);
       el.play().catch(() => {});
       setLoadingStream(false);
       notifyResume();
@@ -1363,32 +1420,38 @@ export function CinemaPlayer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [playInfo?.mpd_url, playInfo?.mp4_url]);
 
-  // History persistence (strictly disabled in Ghost Mode via live ref; also reports live tab timestamp!)
+  // History persistence (strictly disabled in Ghost Mode via live ref; uses latestTimeRef so React 19 unmount never overwrites progress with 0!)
   useEffect(() => {
     const save = () => {
       if (!activeBvid) return;
-      const pos = videoRef.current?.currentTime || 0;
+      const livePos = videoRef.current?.currentTime;
+      const pos =
+        typeof livePos === "number" && livePos > 0.5
+          ? livePos
+          : latestTimeRef.current || 0;
       if (pos > 0.5) {
         onProgressTickRef.current?.(activeBvid, pos);
       }
       if (ghostModeRef.current) return;
-      api
-        .recordHistory({
-          aid: activeAid,
-          bvid: activeBvid,
-          cid: activeCid,
-          title: bangumiSeason
-            ? `${bangumiSeason.title} · ${currentBgEp?.title || ""}`
-            : detail?.title || video.title,
-          cover: currentBgEp?.cover || detail?.cover || video.cover,
-          owner_name:
-            bangumiSeason?.title || detail?.owner_name || video.owner_name,
-          duration: Math.round(duration || video.duration),
-          progress: pos,
-          updated_at: Math.floor(Date.now() / 1000),
-        })
-        .catch(() => {});
-      if (activeAid && activeCid && pos > 2) {
+      if (pos > 0.5) {
+        api
+          .recordHistory({
+            aid: activeAid,
+            bvid: activeBvid,
+            cid: activeCid,
+            title: bangumiSeason
+              ? `${bangumiSeason.title} · ${currentBgEp?.title || ""}`
+              : detail?.title || video.title,
+            cover: currentBgEp?.cover || detail?.cover || video.cover,
+            owner_name:
+              bangumiSeason?.title || detail?.owner_name || video.owner_name,
+            duration: Math.round(duration || video.duration),
+            progress: pos,
+            updated_at: Math.floor(Date.now() / 1000),
+          })
+          .catch(() => {});
+      }
+      if (!offlineBundle && activeAid && activeCid && pos > 2) {
         api
           .reportCloudHistory(activeAid, activeCid, Math.floor(pos))
           .catch(() => {});
@@ -1396,7 +1459,7 @@ export function CinemaPlayer({
       const resumeKey = bangumiSeason
         ? `ss_${bangumiSeason.season_id}`
         : video.bvid;
-      if (resumeKey && (pos > 3 || activeEpIdx > 0)) {
+      if (resumeKey && pos > 3) {
         api
           .saveEpisodeResume(resumeKey, {
             cid: activeCid,
@@ -1413,7 +1476,18 @@ export function CinemaPlayer({
       window.clearInterval(id);
       save();
     };
-  }, [video, bangumiSeason, currentBgEp, detail, activeAid, activeBvid, activeCid, duration]);
+  }, [
+    video,
+    bangumiSeason,
+    currentBgEp,
+    detail,
+    activeAid,
+    activeBvid,
+    activeCid,
+    activeEpIdx,
+    offlineBundle,
+    duration,
+  ]);
 
   // Restore OS window state ONLY on unmount
   useEffect(() => {
@@ -1439,13 +1513,16 @@ export function CinemaPlayer({
     };
   }, []);
 
+  const effectiveSingleLoop =
+    singleLoop || prefs.season_play_mode === "loop_one";
+
   useEffect(() => {
     const el = videoRef.current;
     if (!el) return;
     el.volume = muted ? 0 : volume;
     el.playbackRate = tempBoost ? 3.0 : speed;
-    el.loop = singleLoop;
-  }, [volume, muted, speed, tempBoost, singleLoop]);
+    el.loop = effectiveSingleLoop;
+  }, [volume, muted, speed, tempBoost, effectiveSingleLoop]);
 
   // Always disable native HTML5 <video> textTracks so BiliKino's own toggleable subtitle layer has 100% control
   useEffect(() => {
@@ -1502,8 +1579,20 @@ export function CinemaPlayer({
 
   useEffect(() => {
     const onNoteKey = (e: KeyboardEvent) => {
+      if (minimized) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA" || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (
+        tag === "INPUT" ||
+        tag === "TEXTAREA" ||
+        tag === "SELECT" ||
+        e.ctrlKey ||
+        e.metaKey ||
+        e.altKey ||
+        e.shiftKey ||
+        document.querySelector('[data-bilikino-modal="true"]')
+      ) {
+        return;
+      }
       if (e.key.toLowerCase() === "n") {
         e.preventDefault();
         setInspectorTab("notes");
@@ -1512,21 +1601,7 @@ export function CinemaPlayer({
     };
     window.addEventListener("keydown", onNoteKey);
     return () => window.removeEventListener("keydown", onNoteKey);
-  }, []);
-
-  // Sync WebAudio 100%..300% Loudness Booster + 5-Band EQ
-  useEffect(() => {
-    const boost = prefs.volume_boost || 1.0;
-    const eq = prefs.eq_gains?.length === 5 ? prefs.eq_gains : ([0, 0, 0, 0, 0] as [number, number, number, number, number]);
-    const hasEq = eq.some((g) => Math.abs(g) > 0.05);
-    const el = videoRef.current;
-    if (!dspRef.current && (boost > 1.01 || prefs.audio_profile !== "normal" || hasEq)) {
-      dspRef.current = new CinemaAudioDsp();
-    }
-    if (dspRef.current && el) {
-      dspRef.current.attach(el, prefs.audio_profile || "normal", boost, eq);
-    }
-  }, [prefs.volume_boost, prefs.audio_profile, prefs.eq_gains]);
+  }, [minimized]);
 
   // Real-time Ambient Glow (流光溢彩) 4fps low-cost video color sampler
   useEffect(() => {
@@ -1596,6 +1671,7 @@ export function CinemaPlayer({
   const togglePlay = useCallback(() => {
     const el = videoRef.current;
     if (!el) return;
+    dspRef.current?.resume();
     if (el.paused) {
       el.play().catch(() => {});
       flashOsd("播放");
@@ -1614,6 +1690,7 @@ export function CinemaPlayer({
         Math.min(el.duration || duration, el.currentTime + delta),
       );
       el.currentTime = next;
+      latestTimeRef.current = next;
       setCurrentTime(next);
       flashOsd(delta > 0 ? `+${delta}s` : `${delta}s`);
     },
@@ -1663,25 +1740,17 @@ export function CinemaPlayer({
   }, [isPip, isFullscreen, flashOsd]);
 
   // Play next episode (Respects custom season_play_mode: order / reverse / loop_one / stop_after!)
-  const getNextEpisodeCandidate = useCallback((): {
-    title: string;
-    run: () => void;
-  } | null => {
-    const mode = prefs.season_play_mode || "order";
-    if (mode === "loop_one") {
-      return {
-        title: "单集循环重播",
-        run: () => {
-          const el = videoRef.current;
-          if (el) {
-            el.currentTime = 0;
-            el.play().catch(() => {});
-          }
-          setCurrentTime(0);
-        },
-      };
-    }
-    const step = mode === "reverse" ? -1 : 1;
+  const getNextEpisodeCandidate = useCallback(
+    (manual = false): {
+      title: string;
+      run: () => void;
+    } | null => {
+      const mode = prefs.season_play_mode || "order";
+      if (mode === "loop_one" && !manual) {
+        // Native `<video loop>` handles seamless single-episode looping without 5s countdown
+        return null;
+      }
+      const step = mode === "reverse" ? -1 : 1;
 
     if (playlist && playlist.items.length > 1 && onSelectPlaylistIndex) {
       let nextIdx = playlist.currentIndex + step;
@@ -1777,12 +1846,15 @@ export function CinemaPlayer({
     onSwitchVideo,
   ]);
 
-  const playNextEpisode = useCallback(() => {
-    const next = getNextEpisodeCandidate();
-    if (!next) return false;
-    next.run();
-    return true;
-  }, [getNextEpisodeCandidate]);
+  const playNextEpisode = useCallback(
+    (manual = false) => {
+      const next = getNextEpisodeCandidate(manual);
+      if (!next) return false;
+      next.run();
+      return true;
+    },
+    [getNextEpisodeCandidate],
+  );
 
   // 5-Second Cancelable Auto-Play Next Countdown ticker
   useEffect(() => {
@@ -1807,6 +1879,7 @@ export function CinemaPlayer({
       if (!el) return;
       const clamped = Math.max(0, Math.min(el.duration || duration || sec, sec));
       el.currentTime = clamped;
+      latestTimeRef.current = clamped;
       setCurrentTime(clamped);
       if (el.paused) el.play().catch(() => {});
       playerScrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
@@ -1963,7 +2036,7 @@ export function CinemaPlayer({
         const next = !prefs.danmaku_enabled;
         onUpdatePrefs({ danmaku_enabled: next });
         flashOsd(next ? "弹幕已开启" : "弹幕已关闭");
-      } else if (e.key.toLowerCase() === "n") {
+      } else if (e.key.toLowerCase() === "k") {
         e.preventDefault();
         jumpToNextPeak();
       } else if (e.key.toLowerCase() === "s") {
@@ -2028,7 +2101,8 @@ export function CinemaPlayer({
     };
 
     const onKeyUp = (e: KeyboardEvent) => {
-      if (document.querySelector('[data-bilikino-modal="true"]')) return;
+      if (minimized || document.querySelector('[data-bilikino-modal="true"]'))
+        return;
       if (e.key === "ArrowRight") {
         if (rightHoldTimerRef.current) {
           window.clearTimeout(rightHoldTimerRef.current);
@@ -2091,6 +2165,7 @@ export function CinemaPlayer({
     const el = videoRef.current;
     if (!el) return;
     const t = el.currentTime;
+    if (t > 0.5) latestTimeRef.current = t;
     if (!draggingScrub) setCurrentTime(t);
     if (el.duration && Number.isFinite(el.duration)) setDuration(el.duration);
 
@@ -2111,6 +2186,7 @@ export function CinemaPlayer({
     ) {
       introSkippedRef.current = true;
       el.currentTime = effIntro;
+      latestTimeRef.current = effIntro;
       toast(`已自动跳过 ${effIntro}s 片头`, {
         action: {
           label: "从头看",
@@ -2122,16 +2198,20 @@ export function CinemaPlayer({
       return;
     }
 
+    if (outroSkippedRef.current && duration > effOutro + 45 && duration - t > effOutro + 5) {
+      outroSkippedRef.current = false;
+    }
+
     // Auto-skip Outro (ED) -> advance to next episode
     if (
       effOutro > 0 &&
       !outroSkippedRef.current &&
-      !singleLoop &&
+      !effectiveSingleLoop &&
       duration > effOutro + 45 &&
       duration - t <= effOutro
     ) {
       outroSkippedRef.current = true;
-      if (playNextEpisode()) {
+      if (playNextEpisode(false)) {
         toast.info(`已跳过 ${effOutro}s 片尾并连播下一集`);
         return;
       }
@@ -2184,6 +2264,7 @@ export function CinemaPlayer({
     setDraggingScrub(true);
     setHoverScrub(info);
     setCurrentTime(info.time);
+    latestTimeRef.current = info.time;
     if (videoRef.current) videoRef.current.currentTime = info.time;
   };
 
@@ -2193,6 +2274,7 @@ export function CinemaPlayer({
     setHoverScrub(info);
     if (draggingScrub) {
       setCurrentTime(info.time);
+      latestTimeRef.current = info.time;
       if (videoRef.current) videoRef.current.currentTime = info.time;
     }
   };
@@ -2207,6 +2289,7 @@ export function CinemaPlayer({
     const info = calcScrub(e.clientX);
     if (info && videoRef.current) {
       videoRef.current.currentTime = info.time;
+      latestTimeRef.current = info.time;
       setCurrentTime(info.time);
     }
     setDraggingScrub(false);
@@ -2295,7 +2378,21 @@ export function CinemaPlayer({
     if (!activeAid) return;
     try {
       await api.deleteComment(activeAid, 1, rpid);
-      setComments((prev) => prev.filter((x) => x.rpid !== rpid));
+      setComments((prev) =>
+        prev
+          .filter((x) => x.rpid !== rpid)
+          .map((x) => ({
+            ...x,
+            sub_replies: x.sub_replies.filter((sr) => sr.rpid !== rpid),
+          })),
+      );
+      setExpandedReplies((prev) => {
+        const next: Record<number, CommentItem[]> = {};
+        for (const [k, list] of Object.entries(prev)) {
+          next[Number(k)] = list.filter((sr) => sr.rpid !== rpid);
+        }
+        return next;
+      });
       toast.success("已删除评论");
     } catch (err) {
       toast.error(String(err));
@@ -2491,11 +2588,22 @@ export function CinemaPlayer({
     }
   };
 
-  const handleExpandSubReplies = async (rpid: number) => {
+  const handleExpandSubReplies = async (rpid: number, loadMore = false) => {
     if (!activeAid) return;
+    const nextPage = loadMore ? (subRepliesPage[rpid] ?? 1) + 1 : 1;
     try {
-      const list = await api.getCommentReplies(activeAid, rpid, 1);
-      setExpandedReplies((prev) => ({ ...prev, [rpid]: list }));
+      const list = await api.getCommentReplies(activeAid, rpid, nextPage);
+      setSubRepliesPage((prev) => ({ ...prev, [rpid]: nextPage }));
+      setSubRepliesHasMore((prev) => ({ ...prev, [rpid]: list.length >= 10 }));
+      setExpandedReplies((prev) => {
+        if (!loadMore) return { ...prev, [rpid]: list };
+        const cur = prev[rpid] ?? [];
+        const seen = new Set(cur.map((x) => x.rpid));
+        return {
+          ...prev,
+          [rpid]: [...cur, ...list.filter((x) => !seen.has(x.rpid))],
+        };
+      });
     } catch (e) {
       toast.error(String(e));
     }
@@ -2725,8 +2833,9 @@ export function CinemaPlayer({
               className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold pressable"
               style={{
                 background: prefs.danmaku_enabled
-                  ? "var(--brand)"
+                  ? "#ffffff"
                   : "rgba(255,255,255,0.14)",
+                color: prefs.danmaku_enabled ? "#0b0d12" : "#ffffff",
               }}
             >
               {prefs.danmaku_enabled ? "已开启" : "已关闭"}
@@ -3021,8 +3130,9 @@ export function CinemaPlayer({
               className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold pressable"
               style={{
                 background: prefs.subtitle_on_video
-                  ? "var(--brand)"
+                  ? "#ffffff"
                   : "rgba(255,255,255,0.16)",
+                color: prefs.subtitle_on_video ? "#0b0d12" : "#ffffff",
               }}
             >
               {prefs.subtitle_on_video ? "已开启" : "已关闭"}
@@ -3212,7 +3322,7 @@ export function CinemaPlayer({
             >
               <span>{s}×</span>
               {speed === s && (
-                <Check size={13} style={{ color: "var(--brand)" }} />
+                <Check size={13} style={{ color: "#7cdbff" }} />
               )}
             </button>
           ))}
@@ -3242,7 +3352,7 @@ export function CinemaPlayer({
             >
               <span>{q.label}</span>
               {playInfo.current_qn === q.qn && (
-                <Check size={13} style={{ color: "var(--brand)" }} />
+                <Check size={13} style={{ color: "#7cdbff" }} />
               )}
             </button>
           ))}
@@ -3294,7 +3404,9 @@ export function CinemaPlayer({
           animate={{ opacity: 1, scale: 1, y: 0 }}
           exit={{ opacity: 0, scale: 0.96, y: 4 }}
           transition={{ duration: 0.15 }}
-          className="lg-cinema-drawer origin-bottom-right absolute right-6 bottom-[calc(100%+10px)] w-[336px] max-h-[72vh] overflow-y-auto kino-scroll rounded-[24px] p-4 space-y-3.5 text-[12px] z-50"
+          className={`lg-cinema-drawer origin-bottom-right absolute right-6 bottom-[calc(100%+10px)] w-[336px] overflow-y-auto kino-scroll rounded-[24px] p-4 space-y-3.5 text-[12px] z-50 ${
+            isImmersive ? "max-h-[min(480px,70vh)]" : "max-h-[min(350px,54vh)]"
+          }`}
         >
           <PictureAndEqPanel
             prefs={prefs}
@@ -3480,12 +3592,14 @@ export function CinemaPlayer({
                     onUpdatePrefs({ skip_intro_sec: sec });
                     flashOsd(sec > 0 ? `自动跳过 ${sec}s 片头` : "已关闭跳过片头");
                   }}
-                  className="h-6.5 rounded-lg text-[11px] pressable"
+                  className="h-6.5 rounded-lg text-[11px] font-medium pressable"
                   style={{
                     background:
                       prefs.skip_intro_sec === sec
-                        ? "var(--brand)"
+                        ? "#ffffff"
                         : "rgba(255,255,255,0.10)",
+                    color:
+                      prefs.skip_intro_sec === sec ? "#0b0d12" : "#ffffff",
                   }}
                 >
                   {sec === 0 ? "关闭" : `${sec}s`}
@@ -3506,12 +3620,14 @@ export function CinemaPlayer({
                     onUpdatePrefs({ skip_outro_sec: sec });
                     flashOsd(sec > 0 ? `自动跳过 ${sec}s 片尾` : "已关闭跳过片尾");
                   }}
-                  className="h-6.5 rounded-lg text-[11px] pressable"
+                  className="h-6.5 rounded-lg text-[11px] font-medium pressable"
                   style={{
                     background:
                       prefs.skip_outro_sec === sec
-                        ? "var(--brand)"
+                        ? "#ffffff"
                         : "rgba(255,255,255,0.10)",
+                    color:
+                      prefs.skip_outro_sec === sec ? "#0b0d12" : "#ffffff",
                   }}
                 >
                   {sec === 0 ? "关闭" : `${sec}s`}
@@ -3545,7 +3661,7 @@ export function CinemaPlayer({
                 }
               }}
               className="h-8 rounded-lg bg-white/10 hover:bg-white/16 flex items-center justify-center gap-1.5 pressable"
-              style={{ color: abLoop.a !== null ? "var(--brand)" : undefined }}
+              style={{ color: abLoop.a !== null ? "#7cdbff" : undefined }}
             >
               <Repeat size={12.5} />
               {abLoop.a === null ? "A-B 复读" : abLoop.b === null ? "设 B 点" : "清 A-B"}
@@ -3728,6 +3844,8 @@ export function CinemaPlayer({
           const parsed = parseExternalSubtitles(file.name, text);
           if (parsed.length > 0) {
             setSubtitles(parsed);
+            setTranslatedSubs([]);
+            setActiveSubtitleTrackId("");
             onUpdatePrefs({ subtitle_on_video: true });
             toast.success(`已挂载外挂字幕「${file.name}」(${parsed.length} 条)`);
           } else {
@@ -3777,6 +3895,7 @@ export function CinemaPlayer({
         onClick={handleVideoClick}
         onDoubleClick={handleVideoDoubleClick}
         onPlay={() => {
+          dspRef.current?.resume();
           setPlaying(true);
           setAutoNextCountdown(null);
         }}
@@ -3812,8 +3931,8 @@ export function CinemaPlayer({
           }
         }}
         onEnded={() => {
-          if (!singleLoop && prefs.auto_play_next !== false) {
-            const next = getNextEpisodeCandidate();
+          if (!effectiveSingleLoop && prefs.auto_play_next !== false) {
+            const next = getNextEpisodeCandidate(false);
             if (next) {
               setAutoNextCountdown({ sec: 5, title: next.title, run: next.run });
             }
@@ -3849,7 +3968,7 @@ export function CinemaPlayer({
         videoRef={videoRef}
         bvid={activeBvid}
         cid={activeCid}
-        smartMask={prefs.danmaku_smart_mask !== false}
+        smartMask={!offlineBundle && prefs.danmaku_smart_mask !== false}
         items={danmaku}
         injected={injectedBullet}
         enabled={prefs.danmaku_enabled}
@@ -3928,7 +4047,9 @@ export function CinemaPlayer({
             onClick={() => {
               if (videoRef.current) {
                 videoRef.current.currentTime = sponsorUndoBanner.originTime;
+                latestTimeRef.current = sponsorUndoBanner.originTime;
               }
+              api.revertSponsorSaved(sponsorUndoBanner.savedSec).catch(() => {});
               setSponsorUndoBanner(null);
             }}
             className="h-6.5 px-2.5 rounded-full text-[11px] font-semibold pressable bg-white/18 hover:bg-white/28"
@@ -4038,7 +4159,7 @@ export function CinemaPlayer({
       {tempBoost && (
         <div className="pointer-events-none absolute top-5 left-1/2 -translate-x-1/2 z-40">
           <div className="lg-cinema px-4 py-1.5 rounded-full flex items-center gap-1.5 text-[12.5px] font-semibold animate-pulse">
-            <FastForward size={14} style={{ color: "var(--brand)" }} />
+            <FastForward size={14} style={{ color: "#7cdbff" }} />
             <span>3.0× 倍速快进中</span>
           </div>
         </div>
@@ -4215,10 +4336,10 @@ export function CinemaPlayer({
                   </button>
                 </div>
                 <div className="flex items-center gap-1">
-                  {heatmap.peaks.length > 0 && (
+                  {!isPip && heatmap.peaks.length > 0 && (
                     <button
                       onClick={jumpToNextPeak}
-                      title="跳高能 (N)"
+                      title="跳高能 (K)"
                       className="w-8 h-8 rounded-full flex items-center justify-center hover:bg-white/14"
                       style={{ color: "#6ad4ff" }}
                     >
@@ -4247,7 +4368,9 @@ export function CinemaPlayer({
                     }}
                   >
                     <Subtitles size={14} />
-                    <span>{prefs.subtitle_on_video ? "字幕开" : "字幕"}</span>
+                    {!isPip && (
+                      <span>{prefs.subtitle_on_video ? "字幕开" : "字幕"}</span>
+                    )}
                   </button>
                   <button
                     onClick={() =>
@@ -4265,14 +4388,16 @@ export function CinemaPlayer({
                   >
                     <SlidersHorizontal size={15} />
                   </button>
-                  <button
-                    onClick={() =>
-                      setPopover((p) => (p === "studio" ? null : "studio"))
-                    }
-                    className="w-8 h-8 rounded-full flex items-center justify-center hover:bg-white/14"
-                  >
-                    <Wand2 size={15} />
-                  </button>
+                  {!isPip && (
+                    <button
+                      onClick={() =>
+                        setPopover((p) => (p === "studio" ? null : "studio"))
+                      }
+                      className="w-8 h-8 rounded-full flex items-center justify-center hover:bg-white/14"
+                    >
+                      <Wand2 size={15} />
+                    </button>
+                  )}
                   <button
                     onClick={toggleFullscreen}
                     className="w-8 h-8 rounded-full flex items-center justify-center hover:bg-white/14"
@@ -4324,7 +4449,7 @@ export function CinemaPlayer({
                   )}
                 </button>
                 <button
-                  onClick={playNextEpisode}
+                  onClick={() => playNextEpisode(true)}
                   title="下一集 / 下一P / 播单下一首"
                   className="w-8 h-8 rounded-full flex items-center justify-center hover:bg-white/15 pressable"
                 >
@@ -4366,7 +4491,7 @@ export function CinemaPlayer({
                 {heatmap.peaks.length > 0 && (
                   <button
                     onClick={jumpToNextPeak}
-                    title="跳至下一个高能峰 (N)"
+                    title="跳至下一个高能峰 (K)"
                     className="w-7.5 h-7.5 rounded-full flex items-center justify-center hover:bg-white/15 pressable"
                     style={{ color: "#6ad4ff" }}
                   >
@@ -4390,12 +4515,13 @@ export function CinemaPlayer({
                 </button>
                 <button
                   onClick={() => {
-                    setSingleLoop((l) => !l);
-                    flashOsd(!singleLoop ? "单曲循环开启" : "关闭循环");
+                    const next = !singleLoop;
+                    setSingleLoop(next);
+                    flashOsd(next ? "单曲循环开启" : "关闭循环");
                   }}
                   title="单曲循环"
                   className="w-7.5 h-7.5 rounded-full flex items-center justify-center hover:bg-white/15 pressable"
-                  style={{ color: singleLoop ? "var(--brand)" : undefined }}
+                  style={{ color: effectiveSingleLoop ? "#7cdbff" : undefined }}
                 >
                   <Repeat1 size={14.5} />
                 </button>
@@ -4412,7 +4538,7 @@ export function CinemaPlayer({
                     setPopover((p) => (p === "speed" ? null : "speed"))
                   }
                   className="h-7 px-2 rounded-full hover:bg-white/15 text-[11.5px] font-mono tabular pressable"
-                  style={{ color: speed !== 1 ? "var(--brand)" : undefined }}
+                  style={{ color: speed !== 1 ? "#7cdbff" : undefined }}
                 >
                   {speed}×
                 </button>
@@ -5025,6 +5151,7 @@ export function CinemaPlayer({
                                   activeBvid,
                                   activeTitle,
                                   currentTime,
+                                  activeCid,
                                 );
                                 videoRef.current?.pause();
                                 toast.success("已拆出独立置顶液态玻璃小窗");
@@ -5074,6 +5201,7 @@ export function CinemaPlayer({
                             playInfo={playInfo}
                             danmaku={danmaku}
                             currentTime={currentTime}
+                            preferredPlayer={prefs.preferred_external_player}
                             onLaunched={() => {
                               setActionMenu(null);
                               if (videoRef.current && !videoRef.current.paused) {
@@ -5508,6 +5636,7 @@ export function CinemaPlayer({
               sendingComment={sendingComment}
               likedComments={likedComments}
               expandedReplies={expandedReplies}
+              subRepliesHasMore={subRepliesHasMore}
               replyingTo={replyingTo}
               replyText={replyText}
               commentSentinelRef={commentSentinelRef}
@@ -5584,11 +5713,12 @@ export function CinemaPlayer({
                         ? "已开启特别关心（点击取消）"
                         : "开启特别关心（开播/新视频弹桌面通知）"
                     }
-                    className={`w-8 h-8 rounded-full flex items-center justify-center pressable ${
-                      specialCare ? "lg-accent-btn" : "lg-surface"
-                    }`}
+                    className="lg-surface w-8 h-8 rounded-full flex items-center justify-center pressable"
                     style={{
-                      color: specialCare ? "var(--accent)" : "var(--fg-secondary)",
+                      background: specialCare
+                        ? "rgba(244, 63, 94, 0.16)"
+                        : undefined,
+                      color: specialCare ? "#f43f5e" : "var(--fg-secondary)",
                     }}
                   >
                     <BellRing size={13} fill={specialCare ? "currentColor" : "none"} />
@@ -6155,12 +6285,15 @@ export function CinemaPlayer({
               {inspectorTab === "transcript" && (
                 <div className="space-y-3">
                   <AiAssistantPanel
+                    bvid={activeBvid}
+                    cid={activeCid}
                     title={displayTitle}
                     owner={detail?.owner_name || video.owner_name || ""}
                     desc={bangumiSeason?.evaluate || detail?.desc || ""}
                     subtitles={subtitles}
                     biliSummary={biliAiSummary}
                     topComments={comments.slice(0, 15)}
+                    commentMode={commentMode}
                     hasCustomAiConfig={Boolean(
                       prefs.ai_api_key.trim() || prefs.ai_api_base.trim(),
                     )}
@@ -6365,9 +6498,20 @@ export function CinemaPlayer({
                   owner={detail?.owner_name || video.owner_name}
                   videoRef={videoRef}
                   captureTrigger={noteCaptureTick}
-                  onJumpTo={(sec) => {
+                  onCaptureConsumed={() => setNoteCaptureTick(0)}
+                  onJumpTo={(sec, noteCid) => {
+                    if (
+                      noteCid &&
+                      noteCid !== activeCid &&
+                      detail?.pages.some((p) => p.cid === noteCid)
+                    ) {
+                      pendingSeekRef.current = sec;
+                      setActiveCid(noteCid);
+                      return;
+                    }
                     if (videoRef.current) {
                       videoRef.current.currentTime = sec;
+                      latestTimeRef.current = sec;
                       setCurrentTime(sec);
                     }
                   }}

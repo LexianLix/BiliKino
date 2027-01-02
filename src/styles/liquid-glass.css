@@ -208,20 +208,20 @@ html[data-backdrop="pure"][data-theme="dark"] .app-shell {
   background: #0f1116;
 }
 
-/* Restrained Editorial Presets */
-html[data-backdrop][data-theme][data-preset="sky"] .app-shell {
+/* Restrained Editorial Presets (scoped to matching theme so toggling Light/Dark never clashes!) */
+html[data-backdrop][data-theme="light"][data-preset="sky"] .app-shell {
   background:
     radial-gradient(62% 48% at 12% 0%, rgba(186, 224, 255, 0.52) 0%, transparent 70%),
     linear-gradient(170deg, #eef5fc 0%, #f5f8fc 55%, #f8fafd 100%);
 }
 
-html[data-backdrop][data-theme][data-preset="sakura"] .app-shell {
+html[data-backdrop][data-theme="light"][data-preset="sakura"] .app-shell {
   background:
     radial-gradient(60% 46% at 14% 0%, rgba(255, 204, 222, 0.44) 0%, transparent 70%),
     linear-gradient(170deg, #faf1f4 0%, #fcf6f8 55%, #fefafb 100%);
 }
 
-html[data-backdrop][data-theme][data-preset="dark_cinema"] .app-shell {
+html[data-backdrop][data-theme="dark"][data-preset="dark_cinema"] .app-shell {
   background:
     radial-gradient(56% 42% at 16% 0%, rgba(255, 255, 255, 0.05) 0%, transparent 66%),
     linear-gradient(180deg, #090b0f 0%, #0e1016 55%, #12141c 100%);
@@ -298,7 +298,6 @@ textarea:focus-visible {
    ========================================================================== */
 @layer components {
   .lg-capsule,
-  .lg-dock,
   .lg-island,
   .lg-orb,
   .lg-rail {
@@ -414,6 +413,7 @@ textarea:focus-visible {
   }
 
   .lg-cinema-drawer {
+    color-scheme: dark;
     background: rgba(14, 16, 22, 0.96);
     backdrop-filter: blur(32px) saturate(160%);
     -webkit-backdrop-filter: blur(32px) saturate(160%);

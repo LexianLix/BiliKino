@@ -1,4 +1,4 @@
-import { memo, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
 import { Loader2, Send, ShieldAlert, Sparkles, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import {
@@ -11,12 +11,15 @@ import {
 import { formatCount, formatDuration } from "../../lib/format";
 
 interface AiAssistantPanelProps {
+  bvid?: string;
+  cid?: number;
   title: string;
   owner: string;
   desc?: string;
   subtitles: SubtitleCue[];
   biliSummary: BiliAiSummary | null;
   topComments?: CommentItem[];
+  commentMode?: 3 | 2;
   hasCustomAiConfig: boolean;
   onJumpTime: (sec: number, label: string) => void;
 }
@@ -33,9 +36,17 @@ const QUICK_PROMPTS = [
 
 function parseTsToSecs(ts: string): number | null {
   const parts = ts.split(":").map((n) => Number(n));
-  if (parts.some((n) => Number.isNaN(n))) return null;
-  if (parts.length === 2) return parts[0] * 60 + parts[1];
-  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+  if (parts.some((n) => Number.isNaN(n) || n < 0)) return null;
+  if (parts.length === 2) {
+    const [m, s] = parts;
+    if (m >= 240 || s >= 60) return null;
+    return m * 60 + s;
+  }
+  if (parts.length === 3) {
+    const [h, m, s] = parts;
+    if (h >= 12 || m >= 60 || s >= 60) return null;
+    return h * 3600 + m * 60 + s;
+  }
   return null;
 }
 
@@ -43,7 +54,7 @@ function renderAiTextWithTimestamps(
   text: string,
   onJumpTime: (sec: number, label: string) => void,
 ) {
-  const regex = /\[?(\d{1,2}:\d{2}(?::\d{2})?)\]?/g;
+  const regex = /(?<!\d)\[?(\d{1,2}:\d{2}(?::\d{2})?)\]?(?!\d)/g;
   const parts: React.ReactNode[] = [];
   let last = 0;
   let match: RegExpExecArray | null;
@@ -82,18 +93,28 @@ function renderAiTextWithTimestamps(
 }
 
 export const AiAssistantPanel = memo(function AiAssistantPanel({
+  bvid = "",
+  cid = 0,
   title,
   owner,
   desc = "",
   subtitles,
   biliSummary,
   topComments = [],
+  commentMode = 3,
   hasCustomAiConfig,
   onJumpTime,
 }: AiAssistantPanelProps) {
   const [messages, setMessages] = useState<AiChatMessage[]>([]);
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
+
+  // Clear AI chat history when switching videos / parts so prior context never leaks
+  useEffect(() => {
+    setMessages([]);
+    setInput("");
+    setLoading(false);
+  }, [bvid, cid, title]);
 
   const contextText = useMemo(() => {
     const blocks: string[] = [];
@@ -118,15 +139,22 @@ export const AiAssistantPanel = memo(function AiAssistantPanel({
           return `${idx + 1}. ${tag}${c.uname} (${formatCount(c.likes)}赞): ${c.message.replace(/\s+/g, " ").slice(0, 180)}`;
         })
         .join("\n");
-      blocks.push(`【评论区高赞热评（用于真相核验/避雷/课代表提炼）】\n${cText}`);
+      const label =
+        commentMode === 2
+          ? "【评论区最新评论（参考视角）】"
+          : "【评论区高赞热评（用于真相核验/避雷/课代表提炼）】";
+      blocks.push(`${label}\n${cText}`);
     }
     return blocks.join("\n\n");
-  }, [desc, biliSummary, subtitles, topComments]);
+  }, [desc, biliSummary, subtitles, topComments, commentMode]);
 
   const sendQuestion = async (q: string) => {
     const clean = q.trim();
     if (!clean || loading) return;
-    const nextHistory = [...messages];
+    // Exclude previous error bubbles from LLM conversation history
+    const nextHistory = messages.filter(
+      (m) => !(m.role === "assistant" && m.content.startsWith("⚠ ")),
+    );
     setMessages((prev) => [...prev, { role: "user", content: clean }]);
     setInput("");
     setLoading(true);
@@ -191,8 +219,10 @@ export const AiAssistantPanel = memo(function AiAssistantPanel({
       >
         <ShieldAlert size={13.5} />
         <span>
-          结合热评避雷 / 课代表总评
-          {topComments.length > 0 ? `（已载入 ${Math.min(15, topComments.length)} 条热评）` : ""}
+          结合{commentMode === 2 ? "最新评论" : "热评"}避雷 / 课代表总评
+          {topComments.length > 0
+            ? `（已载入 ${Math.min(15, topComments.length)} 条${commentMode === 2 ? "最新" : "热"}评）`
+            : ""}
         </span>
       </button>
 

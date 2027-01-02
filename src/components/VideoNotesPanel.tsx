@@ -17,8 +17,9 @@ interface VideoNotesPanelProps {
   title: string;
   owner: string;
   videoRef: React.RefObject<HTMLVideoElement | null>;
-  onJumpTo: (sec: number) => void;
+  onJumpTo: (sec: number, cid?: number) => void;
   captureTrigger?: number;
+  onCaptureConsumed?: () => void;
 }
 
 /**
@@ -33,12 +34,20 @@ export function VideoNotesPanel({
   videoRef,
   onJumpTo,
   captureTrigger = 0,
+  onCaptureConsumed,
 }: VideoNotesPanelProps) {
   const [notes, setNotes] = useState<VideoNoteView[]>([]);
   const [draft, setDraft] = useState("");
   const [capturedImg, setCapturedImg] = useState<string | null>(null);
   const [capturedSec, setCapturedSec] = useState<number | null>(null);
   const [saving, setSaving] = useState(false);
+
+  // Clear pending frame capture & draft when switching video/part
+  useEffect(() => {
+    setCapturedImg(null);
+    setCapturedSec(null);
+    setDraft("");
+  }, [bvid, cid]);
 
   const loadNotes = useCallback(() => {
     if (!bvid) return;
@@ -80,8 +89,9 @@ export function VideoNotesPanel({
   useEffect(() => {
     if (captureTrigger > 0) {
       captureCurrentFrame();
+      onCaptureConsumed?.();
     }
-  }, [captureTrigger, captureCurrentFrame]);
+  }, [captureTrigger, captureCurrentFrame, onCaptureConsumed]);
 
   const handleSaveNote = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -236,7 +246,7 @@ export function VideoNotesPanel({
               <div className="flex items-center justify-between gap-2">
                 <button
                   type="button"
-                  onClick={() => onJumpTo(n.time_sec)}
+                  onClick={() => onJumpTo(n.time_sec, n.cid)}
                   className="px-2 py-0.5 rounded-full text-[11px] font-mono font-semibold flex items-center gap-1 pressable"
                   style={{
                     background: "var(--brand-soft)",
@@ -260,7 +270,7 @@ export function VideoNotesPanel({
                 <img
                   src={n.image_url}
                   alt=""
-                  onClick={() => onJumpTo(n.time_sec)}
+                  onClick={() => onJumpTo(n.time_sec, n.cid)}
                   className="w-full rounded-xl aspect-[16/9] object-cover cursor-pointer"
                 />
               )}

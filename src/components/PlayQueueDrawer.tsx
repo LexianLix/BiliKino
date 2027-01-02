@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { motion, AnimatePresence } from "motion/react";
 import {
   X,
@@ -32,10 +33,24 @@ export function PlayQueueDrawer({
   onRemove,
   onClear,
 }: PlayQueueDrawerProps) {
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [open, onClose]);
+
   return (
     <AnimatePresence>
       {open && (
         <motion.div
+          data-bilikino-modal="true"
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
@@ -133,7 +148,7 @@ export function PlayQueueDrawer({
                         />
                       )}
                       {v.duration > 0 && (
-                        <span className="absolute bottom-1 right-1 px-1 py-0.2 rounded text-[9.5px] font-mono bg-black/70 text-white">
+                        <span className="absolute bottom-1 right-1 px-1 py-0.5 rounded text-[9.5px] font-mono bg-black/70 text-white">
                           {formatDuration(v.duration)}
                         </span>
                       )}

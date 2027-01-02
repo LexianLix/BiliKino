@@ -78,8 +78,22 @@ function LiveTilePlayer({
           hlsRef.current = hls;
         } else {
           el.src = info.stream_url;
-          el.play().catch(() => {});
-          setLoading(false);
+          el.onerror = () => {
+            if (alive) {
+              setErr("当前直播流格式暂不支持分屏解码");
+              setLoading(false);
+            }
+          };
+          el.play()
+            .then(() => {
+              if (alive) setLoading(false);
+            })
+            .catch(() => {
+              if (alive) {
+                setErr("分屏流无法播放，请重试");
+                setLoading(false);
+              }
+            });
         }
       } catch (e) {
         if (alive) {
@@ -204,17 +218,31 @@ export function MultiScreenView({
   const [tileQn, setTileQn] = useState<number>(400); // Default 400 (蓝光/省带宽) for smooth multi-stream
   const [roomInput, setRoomInput] = useState("");
   const [adding, setAdding] = useState(false);
+  const wasOpenRef = useRef(false);
 
   useEffect(() => {
-    if (open) {
-      setRooms((prev) => {
-        if (prev.length > 0) return prev;
-        const seed = initialRooms.slice(0, 4);
-        if (seed[0]) setActiveAudioRoomId(seed[0].room_id);
-        return seed;
-      });
+    if (open && !wasOpenRef.current) {
+      const seed = initialRooms.slice(0, 4);
+      setRooms((prev) => (prev.length > 0 ? prev : seed));
+      if (seed[0]) {
+        setActiveAudioRoomId((cur) => (cur ? cur : seed[0].room_id));
+      }
     }
+    wasOpenRef.current = open;
   }, [open, initialRooms]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [open, onClose]);
 
   const addRoomObj = (r: LiveRoom) => {
     if (rooms.some((x) => x.room_id === r.room_id)) {
@@ -269,6 +297,7 @@ export function MultiScreenView({
     <AnimatePresence>
       {open && (
         <motion.div
+          data-bilikino-modal="true"
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}

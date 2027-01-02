@@ -13,6 +13,7 @@ const popoutKind = params.get("popout");
 const popoutTarget = params.get("target") || "";
 const popoutTitle = params.get("title") || "";
 const popoutTime = Number(params.get("t") || "0") || 0;
+const popoutCid = Number(params.get("cid") || "0") || 0;
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
@@ -24,6 +25,7 @@ ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
             target={popoutTarget}
             title={popoutTitle}
             initialTime={popoutTime}
+            cid={popoutCid}
           />
         </Suspense>
       ) : (

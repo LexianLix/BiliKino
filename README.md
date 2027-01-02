@@ -15,7 +15,7 @@
 [![Stack](https://img.shields.io/badge/Rust%20%2B%20Tauri%20v2-React%2019-111318?style=flat-square&labelColor=262a33)](https://tauri.app/)
 [![License](https://img.shields.io/github/license/LexianLix/BiliKino?style=flat-square&color=111318&labelColor=262a33&label=License)](LICENSE)
 
-[实机预览](#-实机界面预览) · [下载与升级](#-下载与升级) · [v1.5.0 核心特性](#-核心特性) · [与官方端对比](#-为什么选择-bilikino) · [快捷键一览](#-快捷键一览) · [本地构建](#-本地开发与构建) · [更新日志](CHANGELOG.md)
+[实机预览](#-实机界面预览) · [下载与升级](#-下载与升级) · [v1.5.1 核心特性](#-核心特性) · [与官方端对比](#-为什么选择-bilikino) · [快捷键一览](#-快捷键一览) · [本地构建](#-本地开发与构建) · [更新日志](CHANGELOG.md)
 
 </div>
 
@@ -49,7 +49,7 @@
 
 ## 🎯 为什么选择 BiliKino
 
-| 体验维度 | B站网页版 | 官方 PC 客户端 | **BiliKino v1.5.0** |
+| 体验维度 | B站网页版 | 官方 PC 客户端 | **BiliKino v1.5.1** |
 | :--- | :---: | :---: | :---: |
 | 纯净零广告（无推广 / 无活动弹窗 / 无直播带货卡片） | ❌ | ❌ | ✅ 彻底纯净，支持专注模式 + 内容提纯引擎 |
 | 无痕幽灵观影（不上报播放历史与心跳，防污染算法） | ❌ | ❌ | ✅ 顶栏一键开启，前后端双重拦截零上报 |
@@ -71,7 +71,7 @@
 
 ## 🚀 核心特性
 
-### 1. 痛点终结引擎（v1.5.0 重磅新增）
+### 1. 痛点终结引擎（v1.5 系列）
 - **无痕幽灵观影模式（Ghost Mode）**：顶栏一键开关，前后端双重拦截播放进度与心跳上报、不写入本地历史与观影时光舱，临时查资料或看猎奇内容绝不污染首页推荐算法。
 - **推荐流 & 搜索「内容提纯引擎」+ 首页「换一换」回溯**：
   - 首页推荐内置 **「← 上一批 / 下一批 →」** 历史栈（最多记住 15 批），彻底治好手滑刷新丢掉好视频的遗憾；下滑后顶栏右侧悬浮胶囊自动浮现单一刷新按钮（或按 `F5`），免滚回顶部一键换一批并平滑回顶。
@@ -113,8 +113,8 @@
 
 前往 [**GitHub Releases 页面**](https://github.com/LexianLix/BiliKino/releases/latest) 获取最新版本（支持 Windows 10 / Windows 11 64 位，系统自带 WebView2 运行时即可开箱使用）：
 
-1. **安装版（推荐）**：下载 `BiliKino_1.5.0_x64-setup.exe`，双击一键安装，自动创建桌面快捷方式与开始菜单入口，并自动刷新桌面图标缓存。
-2. **绿色便携版**：下载 `BiliKino_1.5.0_x64-portable.zip`，解压后直接运行 `bilikino.exe`，免安装不写注册表。
+1. **安装版（推荐）**：下载 `BiliKino_1.5.1_x64-setup.exe`，双击一键安装，自动创建桌面快捷方式与开始菜单入口，并自动刷新桌面图标缓存。
+2. **绿色便携版**：下载 `BiliKino_1.5.1_x64-portable.zip`，解压后直接运行 `bilikino.exe`，免安装不写注册表。
 3. **老用户应用内一键升级**：`v1.4.1` 及以上版本点击右上角「有新版」或进入「偏好设置 → 诊断与更新」即可原地无感覆盖升级（支持国内镜像加速，完整保留登录态与设置）。
 
 ### SHA-256 完整性校验
@@ -122,7 +122,7 @@
 每个正式版本均附带 `SHA256SUMS.txt`，可在 PowerShell 中核对文件哈希：
 
 ```powershell
-Get-FileHash .\BiliKino_1.5.0_x64-setup.exe -Algorithm SHA256
+Get-FileHash .\BiliKino_1.5.1_x64-setup.exe -Algorithm SHA256
 ```
 
 > **隐私与安全承诺**：扫码登录产生的 Cookie 与本地数据仅保存在本机 `%APPDATA%\BiliKino\state.json`，全程直连 B 站官方接口，**绝不经过任何第三方中转服务器**；导出的配置备份与故障诊断报告均自动剥离全部 Cookie 与 API Key。
@@ -150,6 +150,7 @@ Get-FileHash .\BiliKino_1.5.0_x64-setup.exe -Algorithm SHA256
 | `D` | 开启 / 关闭弹幕 |
 | `M` | 静音 / 取消静音 |
 | `N` | 截取当前画面并记录图文时间戳笔记 |
+| `K` | 空降下一个高能弹幕峰值点 |
 | `I` | 显示 / 隐藏 `Stats for Nerds` 实时码流与 CDN 信息 |
 | `B` | 记录当前时间点视频书签 |
 | `S` / `Shift + S` | 净帧截图到剪贴板 / 生成带台词剧照卡 |
@@ -166,7 +167,7 @@ Get-FileHash .\BiliKino_1.5.0_x64-setup.exe -Algorithm SHA256
   - 原生 WBI 签名、Protobuf 分段弹幕与 WebMask 解码器、`tokio-tungstenite` 直播弹幕 WebSocket（Zlib / Brotli 解压与断线自动重连）
   - `v150` 商业级模块：无痕模式双端拦截、收藏夹防失效本地快照与多源捞尸、无 Cookie 游客态阿瓦隆自检、SponsorBlock 省时统计、脱敏诊断导出
 - **现代前端界面**（`src`）：React 19 + TypeScript + Tailwind CSS v4 + Motion + Sonner + 动态拆包 `dashjs` / `hls.js` + 165Hz 离屏精灵弹幕画布 + WebAudio DSP 引擎 + 全局 `AppErrorBoundary`
-- **自动化工程**：GitHub Actions CI（`tsc` + `vite build` + `cargo clippy -D warnings` + `cargo test`）与 Tag 触发自动构建发布
+- **自动化工程**：GitHub Actions CI（`tsc` + `vite build` + `cargo clippy -D warnings` + `cargo test`）与手动触发发布流水线
 
 ---
 

@@ -112,6 +112,7 @@ export function LibraryView({
   const [favPage, setFavPage] = useState(1);
   const [favHasMore, setFavHasMore] = useState(false);
   const sentinelRef = useRef<HTMLDivElement | null>(null);
+  const loadReqIdRef = useRef(0);
 
   // Load all created & collected favorite folders + following tags on mount
   useEffect(() => {
@@ -158,6 +159,7 @@ export function LibraryView({
 
   const loadSection = useCallback(
     async (append = false) => {
+      const reqId = ++loadReqIdRef.current;
       if (append) setLoadingMore(true);
       else setLoading(true);
       try {
@@ -167,9 +169,12 @@ export function LibraryView({
             append ? historyCursor.viewAt : 0,
             keyword,
           );
-          setHistoryItems((prev) =>
-            append ? [...prev, ...res.items] : res.items,
-          );
+          if (reqId !== loadReqIdRef.current) return;
+          setHistoryItems((prev) => {
+            if (!append) return res.items;
+            const seen = new Set(prev.map((x) => x.bvid));
+            return [...prev, ...res.items.filter((x) => x.bvid && !seen.has(x.bvid))];
+          });
           setHistoryCursor({
             maxOid: res.max_oid,
             viewAt: res.view_at,
@@ -177,6 +182,7 @@ export function LibraryView({
           });
         } else if (section === "watch_later") {
           const b = await api.getLibrary();
+          if (reqId !== loadReqIdRef.current) return;
           const kw = keyword.trim().toLowerCase();
           setWatchLater(
             kw
@@ -189,6 +195,7 @@ export function LibraryView({
           );
         } else if (section === "offline") {
           const list = await api.listOfflineCaches();
+          if (reqId !== loadReqIdRef.current) return;
           const kw = keyword.trim().toLowerCase();
           setOfflineItems(
             kw
@@ -201,6 +208,7 @@ export function LibraryView({
           );
         } else if (section === "bookmarks") {
           const list = await api.getBookmarks();
+          if (reqId !== loadReqIdRef.current) return;
           const kw = keyword.trim().toLowerCase();
           setBookmarks(
             kw
@@ -217,6 +225,7 @@ export function LibraryView({
             selectedTagId !== null
               ? await api.getFollowingsByTag(selectedTagId, nextPage)
               : await api.getFollowings(nextPage);
+          if (reqId !== loadReqIdRef.current) return;
           const kw = keyword.trim().toLowerCase();
           const filtered = kw
             ? list.filter((u) => u.uname.toLowerCase().includes(kw))
@@ -238,15 +247,24 @@ export function LibraryView({
             nextPage,
             keyword,
           );
-          setFavMedias((prev) => (append ? [...prev, ...list] : list));
+          if (reqId !== loadReqIdRef.current) return;
+          setFavMedias((prev) => {
+            if (!append) return list;
+            const seen = new Set(prev.map((x) => x.bvid));
+            return [...prev, ...list.filter((x) => x.bvid && !seen.has(x.bvid))];
+          });
           setFavPage(nextPage);
           setFavHasMore(more);
         }
       } catch (e) {
-        toast.error(String(e));
+        if (reqId === loadReqIdRef.current) {
+          toast.error(String(e));
+        }
       } finally {
-        setLoading(false);
-        setLoadingMore(false);
+        if (reqId === loadReqIdRef.current) {
+          setLoading(false);
+          setLoadingMore(false);
+        }
       }
     },
     [
@@ -288,6 +306,11 @@ export function LibraryView({
     try {
       await api.updateFavFolders(aid, [], [fid]);
       setFavMedias((prev) => prev.filter((x) => x.bvid !== bvid));
+      setFolders((prev) =>
+        prev.map((f) =>
+          f.id === fid ? { ...f, media_count: Math.max(0, f.media_count - 1) } : f,
+        ),
+      );
       toast.success("已从当前收藏夹移出");
     } catch (err) {
       toast.error(String(err));
@@ -351,9 +374,9 @@ export function LibraryView({
               ? "我的关注 UP 主"
               : folders.find((f) => `fav:${f.id}` === section)?.title || "收藏夹";
 
-  const handleOpenOffline = async (bvid: string) => {
+  const handleOpenOffline = async (bvid: string, cid?: number) => {
     try {
-      const bundle = await api.getOfflinePlayBundle(bvid);
+      const bundle = await api.getOfflinePlayBundle(bvid, cid);
       if (onPlayOffline) {
         onPlayOffline(bundle);
       } else {
@@ -364,22 +387,35 @@ export function LibraryView({
     }
   };
 
-  const handleDeleteOffline = async (bvid: string) => {
+  const handleDeleteOffline = async (bvid: string, cid?: number) => {
     try {
-      await api.deleteOfflineCache(bvid);
-      setOfflineItems((prev) => prev.filter((x) => x.item.bvid !== bvid));
+      await api.deleteOfflineCache(bvid, cid);
+      setOfflineItems((prev) =>
+        prev.filter(
+          (x) =>
+            !(
+              x.item.bvid === bvid &&
+              (cid === undefined || x.item.cid === cid)
+            ),
+        ),
+      );
       toast.success("已清理该离线缓存");
     } catch (e) {
       toast.error(String(e));
     }
   };
 
-  const handleMuxOffline = async (bvid: string) => {
-    setMuxingBvid(bvid);
+  const handleMuxOffline = async (bvid: string, cid?: number) => {
+    const key = `${bvid}:${cid ?? 0}`;
+    setMuxingBvid(key);
     try {
-      const updated = await api.muxOfflineCache(bvid);
+      const updated = await api.muxOfflineCache(bvid, cid);
       setOfflineItems((prev) =>
-        prev.map((x) => (x.item.bvid === bvid ? updated : x)),
+        prev.map((x) =>
+          x.item.bvid === bvid && (cid === undefined || x.item.cid === cid)
+            ? updated
+            : x,
+        ),
       );
       toast.success("音画无损合流 MP4 完成！");
     } catch (e) {
@@ -442,17 +478,48 @@ export function LibraryView({
     badge: "",
   });
 
+  const classifyWatchLater = (h: LocalHistoryItem): WatchLaterFilter => {
+    const p = h.progress ?? 0;
+    const d = h.duration || 0;
+    // Bilibili `/x/v2/history/toview/web` returns `progress = -1` for completely watched items!
+    if (p < 0) return "finished";
+    if (p <= 5) return "unwatched";
+    if (d > 0 && (p >= d - 12 || p / d >= 0.9)) return "finished";
+    return "in_progress";
+  };
+
+  const filteredWatchLater = watchLater.filter((h) => {
+    if (wlStatusFilter !== "all" && classifyWatchLater(h) !== wlStatusFilter) {
+      return false;
+    }
+    if (wlDurFilter === "short" && h.duration > 0 && h.duration >= 900) {
+      return false;
+    }
+    if (wlDurFilter === "medium" && (h.duration < 900 || h.duration > 2700)) {
+      return false;
+    }
+    if (wlDurFilter === "long" && h.duration <= 2700) {
+      return false;
+    }
+    return true;
+  });
+
+  const activeFavFolder = section.startsWith("fav:")
+    ? folders.find((f) => `fav:${f.id}` === section) ?? null
+    : null;
+  const validFavMedias = favMedias.filter((v) => !v.invalid);
+
   const playableList: VideoCard[] =
     section === "watch_later"
-      ? watchLater.map(toVideoCard)
+      ? filteredWatchLater.map(toVideoCard)
       : section.startsWith("fav:")
-        ? favMedias
+        ? validFavMedias
         : [];
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-[232px_1fr] gap-6 pb-16 items-start">
       {/* Left Floating Liquid Glass Large-R Master Rail */}
-      <aside className="lg-rail rounded-[24px] p-3.5 space-y-3.5 lg:sticky lg:top-2">
+      <aside className="lg-rail rounded-[24px] p-3.5 space-y-3.5 lg:sticky lg:top-[74px]">
         <div className="space-y-1">
           <div
             className="px-3 py-1 text-[11px] font-semibold"
@@ -568,7 +635,10 @@ export function LibraryView({
                     </span>
                     <span
                       className="text-[11px] font-mono tabular shrink-0"
-                      style={{ color: "var(--fg-muted)" }}
+                      style={{
+                        color: active ? "var(--lens-fg)" : "var(--fg-muted)",
+                        opacity: active ? 0.72 : 1,
+                      }}
                     >
                       {f.media_count}
                     </span>
@@ -667,9 +737,13 @@ export function LibraryView({
         )}
 
         {section === "stats" ? (
-          <WatchStatsView onOpenUpSpace={onOpenUpSpace} />
+          <WatchStatsView
+            refreshToken={refreshToken}
+            onOpenUpSpace={onOpenUpSpace}
+          />
         ) : section === "snapshots" ? (
           <FavSnapshotVaultPanel
+            refreshToken={refreshToken}
             onPlayVideo={(v) => onPlayVideo(v)}
             onOpenUpSpace={onOpenUpSpace}
           />
@@ -704,10 +778,12 @@ export function LibraryView({
             </div>
           ) : (
             <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-x-5 gap-y-6">
-              {offlineItems.map((c) => (
+              {offlineItems.map((c) => {
+                const offKey = `${c.item.bvid}:${c.item.cid || 0}`;
+                return (
                 <article
-                  key={c.item.bvid}
-                  onClick={() => handleOpenOffline(c.item.bvid)}
+                  key={offKey}
+                  onClick={() => handleOpenOffline(c.item.bvid, c.item.cid || undefined)}
                   className="video-tile group cursor-pointer select-none"
                 >
                   <div
@@ -737,9 +813,9 @@ export function LibraryView({
                         <button
                           onClick={(e) => {
                             e.stopPropagation();
-                            handleMuxOffline(c.item.bvid);
+                            handleMuxOffline(c.item.bvid, c.item.cid || undefined);
                           }}
-                          disabled={muxingBvid === c.item.bvid}
+                          disabled={muxingBvid === offKey}
                           title="使用 FFmpeg 无损合并为单文件 MP4"
                           className="w-7.5 h-7.5 rounded-full flex items-center justify-center text-white pressable backdrop-blur-md"
                           style={{ background: "rgba(0, 174, 236, 0.85)" }}
@@ -747,7 +823,7 @@ export function LibraryView({
                           <Wand2
                             size={13}
                             className={
-                              muxingBvid === c.item.bvid ? "animate-spin" : ""
+                              muxingBvid === offKey ? "animate-spin" : ""
                             }
                           />
                         </button>
@@ -755,7 +831,7 @@ export function LibraryView({
                       <button
                         onClick={(e) => {
                           e.stopPropagation();
-                          handleDeleteOffline(c.item.bvid);
+                          handleDeleteOffline(c.item.bvid, c.item.cid || undefined);
                         }}
                         title="删除离线缓存"
                         className="w-7.5 h-7.5 rounded-full flex items-center justify-center text-white pressable backdrop-blur-md"
@@ -786,7 +862,8 @@ export function LibraryView({
                     {c.item.subtitle_file && <span>· 含字幕</span>}
                   </div>
                 </article>
-              ))}
+                );
+              })}
             </div>
           )
         ) : section === "bookmarks" ? (
@@ -853,11 +930,15 @@ export function LibraryView({
                     </div>
                   </div>
                   <button
-                    onClick={(e) => {
+                    onClick={async (e) => {
                       e.stopPropagation();
-                      api.deleteBookmark(bm.id);
-                      setBookmarks((prev) => prev.filter((x) => x.id !== bm.id));
-                      toast.success("已删除书签");
+                      try {
+                        await api.deleteBookmark(bm.id);
+                        setBookmarks((prev) => prev.filter((x) => x.id !== bm.id));
+                        toast.success("已删除书签");
+                      } catch (err) {
+                        toast.error(String(err));
+                      }
                     }}
                     title="删除书签"
                     className="w-7.5 h-7.5 rounded-full flex items-center justify-center opacity-0 group-hover:opacity-100 hover:bg-[var(--surface-hover)] shrink-0"
@@ -921,90 +1002,90 @@ export function LibraryView({
                 该分组暂无关注 UP 主
               </div>
             ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">
-                {followings.map((u) => (
+              <>
+                <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">
+                  {followings.map((u) => (
+                    <div
+                      key={u.mid}
+                      className="p-3 rounded-[14px] flex items-center gap-3 hover:bg-[var(--surface)] transition-colors group"
+                      style={{ border: "1px solid var(--divider)" }}
+                    >
+                      <button
+                        onClick={() => onOpenUpSpace(u.mid, u.uname)}
+                        className="flex items-center gap-3 min-w-0 flex-1 text-left"
+                      >
+                        {u.face && (
+                          <img
+                            src={u.face}
+                            alt=""
+                            className="w-11 h-11 rounded-full object-cover shrink-0"
+                          />
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <div className="text-[13.5px] font-semibold truncate group-hover:text-[var(--brand)]">
+                            {u.uname}
+                          </div>
+                          <div
+                            className="text-[12px] line-clamp-1 mt-0.5"
+                            style={{ color: "var(--fg-muted)" }}
+                          >
+                            {u.sign || "进入主页查看投稿"}
+                          </div>
+                        </div>
+                      </button>
+                      <button
+                        onClick={() => handleUnfollow(u.mid, u.uname)}
+                        title="取消关注"
+                        className="w-8 h-8 rounded-full flex items-center justify-center opacity-0 group-hover:opacity-100 hover:bg-[var(--surface-hover)] shrink-0 pressable"
+                        style={{ color: "var(--fg-muted)" }}
+                      >
+                        <UserMinus size={14} />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+                {followingHasMore && (
                   <div
-                    key={u.mid}
-                    className="p-3 rounded-[14px] flex items-center gap-3 hover:bg-[var(--surface)] transition-colors group"
-                    style={{ border: "1px solid var(--divider)" }}
+                    ref={sentinelRef}
+                    className="h-14 flex items-center justify-center gap-2 text-[12px]"
+                    style={{ color: "var(--fg-muted)" }}
                   >
-                    <button
-                      onClick={() => onOpenUpSpace(u.mid, u.uname)}
-                      className="flex items-center gap-3 min-w-0 flex-1 text-left"
-                    >
-                      {u.face && (
-                        <img
-                          src={u.face}
-                          alt=""
-                          className="w-11 h-11 rounded-full object-cover shrink-0"
+                    {loadingMore ? (
+                      <>
+                        <RotateCw
+                          size={13}
+                          className="animate-spin"
+                          style={{ color: "var(--brand)" }}
                         />
-                      )}
-                      <div className="min-w-0 flex-1">
-                        <div className="text-[13.5px] font-semibold truncate group-hover:text-[var(--brand)]">
-                          {u.uname}
-                        </div>
-                        <div
-                          className="text-[12px] line-clamp-1 mt-0.5"
-                          style={{ color: "var(--fg-muted)" }}
-                        >
-                          {u.sign || "进入主页查看投稿"}
-                        </div>
-                      </div>
-                    </button>
-                    <button
-                      onClick={() => handleUnfollow(u.mid, u.uname)}
-                      title="取消关注"
-                      className="w-8 h-8 rounded-full flex items-center justify-center opacity-0 group-hover:opacity-100 hover:bg-[var(--surface-hover)] shrink-0 pressable"
-                      style={{ color: "var(--fg-muted)" }}
-                    >
-                      <UserMinus size={14} />
-                    </button>
+                        <span>正在自动加载更多关注 UP 主…</span>
+                      </>
+                    ) : (
+                      <span className="opacity-50">继续下滑自动加载</span>
+                    )}
                   </div>
-                ))}
-              </div>
+                )}
+              </>
             )}
           </div>
         ) : section === "history" || section === "watch_later" ? (
           (() => {
-            const classifyWl = (h: LocalHistoryItem): WatchLaterFilter => {
-              const p = h.progress ?? 0;
-              const d = h.duration || 0;
-              // Bilibili `/x/v2/history/toview/web` returns `progress = -1` for completely watched items!
-              if (p < 0) return "finished";
-              if (p <= 5) return "unwatched";
-              if (d > 0 && (p >= d - 12 || p / d >= 0.9)) return "finished";
-              return "in_progress";
-            };
             const wlCounts =
               section === "watch_later"
                 ? {
                     all: watchLater.length,
-                    unwatched: watchLater.filter((x) => classifyWl(x) === "unwatched").length,
-                    in_progress: watchLater.filter((x) => classifyWl(x) === "in_progress").length,
-                    finished: watchLater.filter((x) => classifyWl(x) === "finished").length,
+                    unwatched: watchLater.filter(
+                      (x) => classifyWatchLater(x) === "unwatched",
+                    ).length,
+                    in_progress: watchLater.filter(
+                      (x) => classifyWatchLater(x) === "in_progress",
+                    ).length,
+                    finished: watchLater.filter(
+                      (x) => classifyWatchLater(x) === "finished",
+                    ).length,
                   }
                 : null;
             const list =
-              section === "history"
-                ? historyItems
-                : watchLater.filter((h) => {
-                    if (wlStatusFilter !== "all" && classifyWl(h) !== wlStatusFilter) {
-                      return false;
-                    }
-                    if (wlDurFilter === "short" && h.duration > 0 && h.duration >= 900) {
-                      return false;
-                    }
-                    if (
-                      wlDurFilter === "medium" &&
-                      (h.duration < 900 || h.duration > 2700)
-                    ) {
-                      return false;
-                    }
-                    if (wlDurFilter === "long" && h.duration <= 2700) {
-                      return false;
-                    }
-                    return true;
-                  });
+              section === "history" ? historyItems : filteredWatchLater;
             return (
               <div className="space-y-4">
                 {section === "watch_later" && wlCounts && (
@@ -1091,7 +1172,11 @@ export function LibraryView({
                           ? Math.min(100, Math.max(0, (h.progress / h.duration) * 100))
                           : 0;
                     const wlState =
-                      section === "watch_later" ? classifyWl(h) : null;
+                      section === "watch_later" ? classifyWatchLater(h) : null;
+                    const resumeSec =
+                      h.progress > 5 && (h.duration <= 0 || h.progress < h.duration - 10)
+                        ? h.progress
+                        : undefined;
                     return (
                       <article
                         key={`${section}-${h.bvid}`}
@@ -1103,7 +1188,7 @@ export function LibraryView({
                               idx,
                             );
                           } else {
-                            onPlayVideo(toVideoCard(h));
+                            onPlayVideo(toVideoCard(h), resumeSec);
                           }
                         }}
                         className="video-tile group cursor-pointer select-none"
@@ -1162,12 +1247,12 @@ export function LibraryView({
                             </span>
                           )}
                           {pct > 2 && (
-                            <div className="absolute inset-x-0 bottom-0 h-[3px] bg-white/25">
+                            <div className="absolute inset-x-0 bottom-0 h-[3px] bg-black/35">
                               <div
                                 className="h-full"
                                 style={{
                                   width: `${pct}%`,
-                                  background: "var(--brand)",
+                                  background: "#ffffff",
                                 }}
                               />
                             </div>
@@ -1222,12 +1307,23 @@ export function LibraryView({
         ) : (
           <>
             <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-x-5 gap-y-6">
-              {favMedias.map((v, idx) => (
+              {favMedias.map((v) => (
                 <article
                   key={v.bvid}
                   onClick={() => {
+                    if (v.invalid) {
+                      toast.info("该视频已失效，可点击左下角「捞尸」或「搜补档」找回原片");
+                      return;
+                    }
                     if (onPlayPlaylist) {
-                      onPlayPlaylist(activeFolderTitle, favMedias, idx);
+                      const validIdx = validFavMedias.findIndex(
+                        (x) => x.bvid === v.bvid,
+                      );
+                      onPlayPlaylist(
+                        activeFolderTitle,
+                        validFavMedias,
+                        Math.max(0, validIdx),
+                      );
                     } else {
                       onPlayVideo(v);
                     }
@@ -1326,17 +1422,19 @@ export function LibraryView({
                         </button>
                       </div>
                     )}
-                    {section.startsWith("fav:") && v.aid > 0 && (
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleRemoveFromFav(
-                            Number(section.slice(4)),
-                            v.aid,
-                            v.bvid,
-                          );
-                        }}
-                        title="从当前收藏夹移出"
+                    {section.startsWith("fav:") &&
+                      !activeFavFolder?.fav_state &&
+                      v.aid > 0 && (
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleRemoveFromFav(
+                              Number(section.slice(4)),
+                              v.aid,
+                              v.bvid,
+                            );
+                          }}
+                          title="从当前收藏夹移出"
                         className="absolute top-2 right-2 w-7.5 h-7.5 rounded-lg flex items-center justify-center text-white opacity-0 group-hover:opacity-100 transition-opacity pressable"
                         style={{ background: "rgba(18, 20, 26, 0.76)" }}
                       >

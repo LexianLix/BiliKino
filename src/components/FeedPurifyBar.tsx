@@ -24,9 +24,8 @@ export function isChargingVideo(v: VideoCard): boolean {
 
 export function calcLikeRatioPct(v: VideoCard): number | null {
   const views = v.views || 0;
-  const likes = v.likes || 0;
-  if (views <= 0 || likes <= 0) return null;
-  return (likes / views) * 100;
+  if (views <= 0 || typeof v.likes !== "number" || v.likes < 0) return null;
+  return (v.likes / views) * 100;
 }
 
 export function countActivePurifyRules(prefs: UserPreferences): number {
@@ -82,7 +81,7 @@ export function purifyVideoList(
       hiddenCount++;
       continue;
     }
-    if (minLikes > 0 && typeof v.likes === "number" && v.likes > 0 && v.likes < minLikes) {
+    if (minLikes > 0 && typeof v.likes === "number" && v.views > 0 && v.likes < minLikes) {
       hiddenCount++;
       continue;
     }
@@ -309,7 +308,7 @@ export function FeedPurifyControls({
             <div
               ref={popRef}
               style={{ left: popPos.left, top: popPos.top }}
-              className="lg-popover fixed w-[336px] rounded-[24px] p-4 z-[9970] space-y-3.5 text-[12px]"
+              className="lg-popover fixed w-[336px] max-h-[calc(100vh-88px)] overflow-y-auto kino-scroll rounded-[24px] p-4 z-[9970] space-y-3.5 text-[12px]"
             >
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-1.5 font-semibold text-[13px]">

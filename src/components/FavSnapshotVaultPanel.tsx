@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArchiveRestore,
   Copy,
@@ -16,11 +16,13 @@ import { api, type FavSnapshotItem, type VideoCard } from "../lib/api";
 import { formatDuration } from "../lib/format";
 
 interface FavSnapshotVaultPanelProps {
+  refreshToken?: number;
   onPlayVideo: (video: VideoCard) => void;
   onOpenUpSpace: (mid: number, fallbackName?: string) => void;
 }
 
 export function FavSnapshotVaultPanel({
+  refreshToken = 0,
   onPlayVideo,
   onOpenUpSpace,
 }: FavSnapshotVaultPanelProps) {
@@ -31,8 +33,10 @@ export function FavSnapshotVaultPanel({
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
   const [rescuingBvid, setRescuingBvid] = useState<string | null>(null);
+  const loadReqIdRef = useRef(0);
 
   const load = useCallback(async () => {
+    const reqId = ++loadReqIdRef.current;
     setLoading(true);
     try {
       const [all, list] = await Promise.all([
@@ -41,15 +45,20 @@ export function FavSnapshotVaultPanel({
           ? api.getFavSnapshots(keyword, invalidOnly)
           : Promise.resolve(null),
       ]);
+      if (reqId !== loadReqIdRef.current) return;
       setVaultTotals({
         total: all.length,
         invalid: all.filter((x) => x.invalid).length,
       });
       setItems(list ?? all);
     } catch (e) {
-      toast.error(String(e));
+      if (reqId === loadReqIdRef.current) {
+        toast.error(String(e));
+      }
     } finally {
-      setLoading(false);
+      if (reqId === loadReqIdRef.current) {
+        setLoading(false);
+      }
     }
   }, [keyword, invalidOnly]);
 
@@ -58,7 +67,7 @@ export function FavSnapshotVaultPanel({
       void load();
     }, 90);
     return () => window.clearTimeout(id);
-  }, [load]);
+  }, [load, refreshToken]);
 
   const handleSyncAll = async () => {
     if (syncing) return;
@@ -247,10 +256,16 @@ export function FavSnapshotVaultPanel({
             <Sparkles size={20} />
           </div>
           <div className="text-[14px] font-semibold">
-            {invalidOnly ? "暂未发现已失效视频" : "本地快照库为空"}
+            {keyword.trim()
+              ? `未找到匹配「${keyword.trim()}」的快照`
+              : invalidOnly
+                ? "暂未发现已失效视频"
+                : "本地快照库为空"}
           </div>
           <p className="text-[12px]" style={{ color: "var(--fg-muted)" }}>
-            点击上方「一键备份全部收藏夹」，或日常打开收藏夹即可自动积累防失效本地快照。
+            {keyword.trim()
+              ? "请尝试更换关键词或清除筛选条件。"
+              : "点击上方「一键备份全部收藏夹」，或日常打开收藏夹即可自动积累防失效本地快照。"}
           </p>
         </div>
       ) : (
@@ -317,7 +332,7 @@ export function FavSnapshotVaultPanel({
                   </span>
                   {it.duration > 0 && (
                     <span
-                      className="absolute bottom-1 right-1 px-1 py-0.2 rounded text-[9.5px] text-white font-mono tabular"
+                      className="absolute bottom-1 right-1 px-1 py-0.5 rounded text-[9.5px] text-white font-mono tabular"
                       style={{ background: "rgba(16, 18, 22, 0.72)" }}
                     >
                       {formatDuration(it.duration)}
@@ -398,23 +413,25 @@ export function FavSnapshotVaultPanel({
                     </button>
                     {it.invalid && (
                       <>
-                        <button
-                          type="button"
-                          disabled={rescuingBvid === it.bvid}
-                          onClick={() => handleRescue(it)}
-                          className="px-2 py-0.5 rounded-full flex items-center gap-1 font-medium pressable"
-                          style={{
-                            background: "var(--brand-soft)",
-                            color: "var(--brand-ink)",
-                          }}
-                        >
-                          {rescuingBvid === it.bvid ? (
-                            <Loader2 size={10} className="animate-spin" />
-                          ) : (
-                            <ArchiveRestore size={10} />
-                          )}
-                          捞尸
-                        </button>
+                        {!hasRestoredTitle && (
+                          <button
+                            type="button"
+                            disabled={rescuingBvid === it.bvid}
+                            onClick={() => handleRescue(it)}
+                            className="px-2 py-0.5 rounded-full flex items-center gap-1 font-medium pressable"
+                            style={{
+                              background: "var(--brand-soft)",
+                              color: "var(--brand-ink)",
+                            }}
+                          >
+                            {rescuingBvid === it.bvid ? (
+                              <Loader2 size={10} className="animate-spin" />
+                            ) : (
+                              <ArchiveRestore size={10} />
+                            )}
+                            捞尸
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => handleSearchBackup(it)}

@@ -1,6 +1,6 @@
 [package]
 name = "bilikino"
-version = "1.5.0"
+version = "1.5.1"
 description = "BiliKino — Liquid Glass native Rust desktop client for Bilibili"
 authors = ["LexianLix"]
 edition = "2021"
